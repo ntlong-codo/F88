@@ -1,7 +1,8 @@
 /* Khóa mật khẩu dùng chung cho toàn bộ trang F88: nhập một lần, dùng chung phiên. */
 (function () {
   var AUTH_KEY = 'f88_auth_session';
-  var AUTH_TTL = 24 * 60 * 60 * 1000;
+  var AUTH_TTL = 30 * 24 * 60 * 60 * 1000;
+  var AUTH_VERSION = 3;
   var AUTH_SALT = 'f88::';
   var AUTH_SUFFIX = '::v2';
   // SHA-256 của AUTH_SALT + mật khẩu + AUTH_SUFFIX (chỉ lưu bản băm, không lưu mật khẩu).
@@ -93,7 +94,13 @@
   }
 
   function saveSession() {
-    localStorage.setItem(AUTH_KEY, JSON.stringify({ v: 2, fp: AUTH_HASH, expiry: Date.now() + AUTH_TTL }));
+    localStorage.setItem(AUTH_KEY, JSON.stringify({ v: AUTH_VERSION, fp: AUTH_HASH, expiry: Date.now() + AUTH_TTL }));
+  }
+
+  // Phiên cũ (24 giờ) còn hạn: nâng lên mốc 30 ngày mà không bắt nhập lại.
+  function upgradeSessionIfNeeded() {
+    var session = readSession();
+    if (session && session.fp === AUTH_HASH && session.v !== AUTH_VERSION) saveSession();
   }
 
   function ensureStyles() {
@@ -206,6 +213,7 @@
   function whenReady(callback) {
     if (typeof callback !== 'function') return;
     if (isAuthed()) {
+      upgradeSessionIfNeeded();
       if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', function () { callback(); }, { once: true });
       } else {

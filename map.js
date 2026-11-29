@@ -71,10 +71,24 @@ function readMapCache(monthKey) {
   }
 }
 
-function writeMapCache(monthKey, rows) {
+// Dùng chung cache do trang Danh sách ghi (cùng getData) khi map chưa có cache riêng.
+function readSharedSheetCacheRows(monthKey) {
+  try {
+    const raw = localStorage.getItem('f88_sheet_cache_' + (monthKey || 'all'));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !Array.isArray(parsed.data) || !parsed.data.length) return null;
+    return { data: parsed.data, updatedAt: Number(parsed.updatedAt) || 0 };
+  } catch (error) {
+    console.warn('Shared sheet cache read failed:', error);
+    return null;
+  }
+}
+
+function writeMapCache(monthKey, rows, updatedAt) {
   try {
     localStorage.setItem(buildMapCacheKey(monthKey), JSON.stringify({
-      updatedAt: Date.now(),
+      updatedAt: Number(updatedAt) || Date.now(),
       data: Array.isArray(rows) ? rows : []
     }));
   } catch (error) {
@@ -82,9 +96,31 @@ function writeMapCache(monthKey, rows) {
   }
 }
 
-function readLatestMapCacheForSelection() {
+// Bản cũ từng ghi cache với khóa bị nhân đôi tiền tố; chuyển sang khóa đúng.
+function cleanupLegacyMapCaches() {
+  const legacyPrefix = 'f88_map_cache_f88_map_cache_';
   try {
-    const selectedMonth = normalizeMonthKey(window.mapState && window.mapState.selectedMonth ? window.mapState.selectedMonth : '');
+    const legacyKeys = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.indexOf(legacyPrefix) === 0) legacyKeys.push(key);
+    }
+    legacyKeys.forEach((key) => {
+      const monthKey = key.slice(legacyPrefix.length);
+      const targetKey = buildMapCacheKey(monthKey);
+      if (monthKey && !localStorage.getItem(targetKey)) {
+        localStorage.setItem(targetKey, localStorage.getItem(key));
+      }
+      localStorage.removeItem(key);
+    });
+  } catch (error) {
+    console.warn('Cleanup legacy map cache failed:', error);
+  }
+}
+
+function readLatestMapCacheForSelection(monthKeyOverride) {
+  try {
+    const selectedMonth = normalizeMonthKey(monthKeyOverride || (window.mapState && window.mapState.selectedMonth ? window.mapState.selectedMonth : ''));
     const candidates = [];
 
     for (let i = 0; i < localStorage.length; i++) {
@@ -106,7 +142,10 @@ function readLatestMapCacheForSelection() {
       }
     }
 
-    if (!candidates.length) return [];
+    if (!candidates.length) {
+      const shared = readSharedSheetCacheRows(selectedMonth);
+      return shared ? shared.data : [];
+    }
     candidates.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     return candidates[0].rows;
   } catch (error) {
@@ -393,7 +432,6 @@ window.updateMapSyncStatusUi = updateMapSyncStatusUi;
 
 async function syncMapSheetAndCacheWithoutUiReload() {
   const selectedMonth = normalizeMonthKey(window.mapState.selectedMonth || '');
-  const cacheKey = buildMapCacheKey(selectedMonth);
   const fallbackRows = readMapCache(selectedMonth) && Array.isArray(readMapCache(selectedMonth).data) ? readMapCache(selectedMonth).data : [];
 
   try {
@@ -405,7 +443,7 @@ async function syncMapSheetAndCacheWithoutUiReload() {
 
     const result = await window.F88_API.fetch('getData', { month: selectedMonth });
     const rows = Array.isArray(result.data) ? result.data : [];
-    if (rows.length) writeMapCache(cacheKey, rows);
+    if (rows.length) writeMapCache(selectedMonth, rows);
 
     // Sync chỉ cập nhật cache local, không render lại map đang hiển thị.
     // UI sẽ reload lại chỉ khi người dùng nhấn Reload / load local.
@@ -448,7 +486,6 @@ function reloadMapData() {
   setTimeout(() => {
     refreshMapFromSheet({
       selectedMonth: month,
-      cacheKey: buildMapCacheKey(month),
       fallbackRows: readMapCache(month) && Array.isArray(readMapCache(month).data) ? readMapCache(month).data : (window.mapState.allData || [])
     }).catch(() => {});
   }, 150);
@@ -499,11 +536,12 @@ function formatMonthLabel(value) {
 
 window.addEventListener('DOMContentLoaded', function () {
   window.F88Auth.whenReady(function () {
+    cleanupLegacyMapCaches();
     initMap();
     toggleMapSidebar(true);
 
     const cachedDefaultMonth = hydrateMapMonthSelectFromCache();
-    const cachedRows = readLatestMapCacheForSelection();
+    const cachedRows = readLatestMapCacheForSelection(cachedDefaultMonth);
     if (Array.isArray(cachedRows) && cachedRows.length) {
       window.mapState.allData = cachedRows;
       window.mapState.filteredData = cachedRows;
@@ -707,8 +745,9 @@ async function loadMapDataAndRender(options = {}) {
 
   const selectedMonth = normalizeMonthKey(monthOverride || (document.getElementById('mapMonth') ? document.getElementById('mapMonth').value : ''));
   primeMapMonthSelectFromCache(selectedMonth || undefined);
-  const cacheKey = buildMapCacheKey(selectedMonth);
-  const cached = readMapCache(selectedMonth);
+  const mapCached = readMapCache(selectedMonth);
+  const sharedCached = mapCached ? null : readSharedSheetCacheRows(selectedMonth);
+  const cached = mapCached || sharedCached;
   const hasCached = !!(cached && Array.isArray(cached.data) && cached.data.length);
   const isFreshCache = hasCached && Date.now() - (cached.updatedAt || 0) < MAP_DATA_CACHE_TTL_MS;
 
@@ -732,6 +771,7 @@ async function loadMapDataAndRender(options = {}) {
 
   // Có dữ liệu trên máy: vẽ ngay, không chờ sheet.
   if (hasCached) {
+    if (sharedCached) writeMapCache(selectedMonth, sharedCached.data, sharedCached.updatedAt);
     applyRows(cached.data, selectedMonth);
     updateMapSyncStatusUi(true, 'Dữ liệu local đang sẵn sàng.');
     finishButton('✅ Local');
@@ -740,10 +780,10 @@ async function loadMapDataAndRender(options = {}) {
       if (background) {
         setMapBackgroundSyncState(true);
         setTimeout(() => {
-          refreshMapFromSheet({ selectedMonth, cacheKey, fallbackRows: cached.data }).catch(() => {});
+          refreshMapFromSheet({ selectedMonth, fallbackRows: cached.data }).catch(() => {});
         }, 250);
       } else {
-        refreshMapFromSheet({ selectedMonth, cacheKey, fallbackRows: cached.data }).catch(() => {});
+        refreshMapFromSheet({ selectedMonth, fallbackRows: cached.data }).catch(() => {});
       }
     }
     return;
@@ -778,14 +818,13 @@ async function loadMapDataAndRender(options = {}) {
     }
 
     const monthToLoad = normalizeMonthKey(monthOverride || (monthSelect ? monthSelect.value : ''));
-    const effectiveCacheKey = buildMapCacheKey(monthToLoad);
 
     // Backend đã trộn sẵn trường dùng lại từ tab data vào getData(month),
     // nên chỉ cần một lần gọi thay vì tải thêm toàn bộ tab data.
     const result = await window.F88_API.fetch('getData', { month: monthToLoad });
     const rows = Array.isArray(result.data) ? result.data : [];
     if (rows.length) {
-      writeMapCache(effectiveCacheKey, rows);
+      writeMapCache(monthToLoad, rows);
     }
 
     applyRows(rows, monthToLoad);
@@ -827,7 +866,7 @@ async function loadMapDataAndRender(options = {}) {
   }
 }
 
-async function refreshMapFromSheet({ selectedMonth, cacheKey, fallbackRows }) {
+async function refreshMapFromSheet({ selectedMonth, fallbackRows }) {
   if (window.__f88_mapRefreshing) return;
   window.__f88_mapRefreshing = true;
   try {
@@ -839,7 +878,7 @@ async function refreshMapFromSheet({ selectedMonth, cacheKey, fallbackRows }) {
 
     const result = await window.F88_API.fetch('getData', { month: selectedMonth });
     const rows = Array.isArray(result.data) ? result.data : [];
-    if (rows.length) writeMapCache(cacheKey, rows);
+    if (rows.length) writeMapCache(selectedMonth, rows);
     window.mapState.allData = rows.length ? rows : fallbackRows;
     if (!hasOpenMapCustomerFocusForBackgroundSync() && rows.length) {
       window.mapState.filteredData = rows;
