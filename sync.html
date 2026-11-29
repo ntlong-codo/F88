@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F88 - Đồng Bộ</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" />
+  <style>
+    body { background: #f4f6f9; font-size: 15px; }
+    .card { border-radius: 16px; box-shadow: 0 2px 10px rgba(0,0,0,.05); }
+    .btn { min-height: 42px; }
+    .metric-box { border-radius: 14px; background: linear-gradient(135deg, #ffffff, #f8fafc); border: 1px solid #e2e8f0; }
+    .sync-action { transition: transform .15s ease, box-shadow .15s ease; }
+    .sync-action:hover { transform: translateY(-1px); box-shadow: 0 8px 18px rgba(15, 23, 42, .08); }
+    #toast-container { position: fixed; right: 18px; bottom: 18px; z-index: 1060; }
+  </style>
+</head>
+<body>
+  <div class="container py-4">
+    <div id="sharedMenu"></div>
+
+    <div class="row g-3 mb-4">
+      <div class="col-md-3">
+        <div class="card p-3 metric-box">
+          <div class="small text-muted">Kỳ hiện tại</div>
+          <div class="fs-4 fw-bold text-primary" id="currentMonthLabel">---</div>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card p-3 metric-box">
+          <div class="small text-muted">Dòng dữ liệu</div>
+          <div class="fs-4 fw-bold text-success" id="newDataCount">0</div>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card p-3 metric-box">
+          <div class="small text-muted">Khách thiếu GPS</div>
+          <div class="fs-4 fw-bold text-warning" id="gpsMissingCount">0</div>
+        </div>
+      </div>
+      <div class="col-md-3">
+        <div class="card p-3 metric-box">
+          <div class="small text-muted">Ấp trùng lặp</div>
+          <div class="fs-4 fw-bold text-danger" id="duplicateCount">0</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card p-3 mb-4">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+        <h5 class="fw-bold text-primary mb-0">🔄 Dashboard đồng bộ dữ liệu</h5>
+        <div class="d-flex gap-2 align-items-center">
+          <label class="form-label small mb-0 fw-bold text-secondary">Kỳ:</label>
+          <select id="monthSelect" class="form-select form-select-sm" style="min-width: 170px;"></select>
+        </div>
+      </div>
+
+      <div class="row g-3 mb-3">
+        <div class="col-12 col-xl-6">
+          <div class="border rounded p-3 bg-light h-100">
+            <div class="fw-bold text-secondary mb-2">📌 Phạm vi đồng bộ</div>
+            <div class="d-flex flex-column flex-md-row gap-2 mb-2">
+              <label class="form-check form-check-inline mb-0">
+                <input class="form-check-input" type="radio" name="syncScope" value="all" checked />
+                <span class="form-check-label small">Toàn bộ dữ liệu</span>
+              </label>
+              <label class="form-check form-check-inline mb-0">
+                <input class="form-check-input" type="radio" name="syncScope" value="month" />
+                <span class="form-check-label small">Chỉ kỳ đang chọn</span>
+              </label>
+            </div>
+            <div class="small text-secondary">Backend xử lý toàn bộ hoặc đúng một kỳ tháng. Chọn kỳ ở ô phía trên trước khi đồng bộ theo kỳ.</div>
+          </div>
+        </div>
+
+        <div class="col-12 col-xl-6">
+          <div class="border rounded p-3 bg-light h-100">
+            <div class="fw-bold text-secondary mb-2">🧪 Kiểm tra trước khi ghi</div>
+            <div class="small text-secondary mb-2" id="dryRunPreviewText">Bấm "Kiểm tra dữ liệu" để đọc số dòng, khách thiếu GPS và ấp trùng thực tế.</div>
+            <div class="d-flex flex-wrap gap-2">
+              <button class="btn btn-outline-primary btn-sm sync-action" onclick="refreshSyncSummary()">🔍 Kiểm tra dữ liệu</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="row g-3">
+        <div class="col-12">
+          <div class="border border-success-subtle rounded p-3 bg-success-subtle mb-1">
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+              <div>
+                <div class="fw-bold text-success">⬆️ Đồng bộ tab tháng → tab data</div>
+                <div class="small text-secondary">Đẩy thông tin dùng lại (khách, SĐT, địa chỉ, ấp, GPS, trạng thái HĐ, ghi chú, phân loại) sang tab data. Dữ liệu theo kỳ (check, số lần check, số tiền, ngày quá hạn, kế hoạch ngày, Check_Status/Check_Last_Type) chỉ giữ ở tab tháng.</div>
+              </div>
+              <button class="btn btn-success sync-action px-4 fw-bold" onclick="syncDataFromSheets()">⬆️ Đồng bộ sang data</button>
+            </div>
+            <div class="small text-primary fw-bold mt-2" id="syncDataTargetHint"></div>
+          </div>
+        </div>
+        <div class="col-12 col-lg-6">
+          <button class="btn btn-warning w-100 sync-action" onclick="syncAddressToApTabs()">🏡 Đồng bộ địa chỉ vào AP</button>
+        </div>
+        <div class="col-12 col-lg-6">
+          <button class="btn btn-success w-100 sync-action" onclick="assignGpsFromApTabs()">📍 Gán GPS từ AP sang khách hàng</button>
+        </div>
+        <div class="col-12 col-lg-6">
+          <button class="btn btn-danger w-100 sync-action" onclick="removeDuplicateApData()">🧹 Tìm & gộp trùng lặp ấp</button>
+        </div>
+        <div class="col-12 col-lg-6">
+          <button class="btn btn-outline-primary w-100 sync-action" onclick="ensureRequiredColumns()">🧩 Thêm cột còn thiếu (data + tháng)</button>
+        </div>
+        <div class="col-12 col-lg-6">
+          <button class="btn btn-outline-secondary w-100 sync-action" onclick="refreshSyncSummary()">📊 Tải lại thống kê nhanh</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card p-3 mb-4">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <div>
+          <h5 class="fw-bold text-primary mb-0">🧹 Kiểm tra & dọn cột</h5>
+          <div class="small text-secondary mt-1">Xem cột nào bắt buộc, cột nào thiếu, cột nào thừa trước khi xoá. Cột trùng tab data (Trạng thái HĐ, Trạng thái tìm nhà, Mức độ khó, Ghi chú, Người liên hệ, GPS_Chinh, GPS_1–5, GPS ưu tiên) sẽ được chuyển giá trị sang data rồi mới xoá khỏi tab tháng. Xoá cột là thao tác không thể hoàn tác — nên sao lưu file Sheet trước.</div>
+        </div>
+        <div class="d-flex gap-2 flex-wrap">
+          <button class="btn btn-outline-primary btn-sm sync-action" onclick="inspectColumns()">🔍 Kiểm tra cột</button>
+          <button class="btn btn-outline-success btn-sm sync-action" onclick="ensureRequiredColumns()">➕ Thêm cột còn thiếu</button>
+        </div>
+      </div>
+      <div id="columnAuditSummary" class="small text-secondary mb-2">Bấm "Kiểm tra cột" để xem cấu trúc từng tab.</div>
+      <div id="columnAuditResult"></div>
+    </div>
+
+    <div class="card p-3 mb-4">
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <div>
+          <h5 class="fw-bold text-success mb-0">🧾 Nhật ký hoạt động</h5>
+          <div class="small text-secondary mt-1">Chỉ lưu trên trình duyệt này, không phải bản sao dữ liệu sheet.</div>
+        </div>
+        <button class="btn btn-success btn-sm sync-action" onclick="clearSyncLogs()">Xóa log</button>
+      </div>
+      <div class="table-responsive">
+        <table class="table table-sm table-bordered align-middle mb-0">
+          <thead class="table-light">
+            <tr>
+              <th>Thời gian</th>
+              <th>Hành động</th>
+              <th>Kết quả</th>
+            </tr>
+          </thead>
+          <tbody id="syncLogList">
+            <tr>
+              <td colspan="3" class="text-muted text-center">Chưa có log hoạt động</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card p-3">
+      <h5 class="fw-bold text-success mb-3">🧠 Các bước đồng bộ nên làm</h5>
+      <div class="row g-3">
+        <div class="col-md-6">
+          <div class="p-3 border rounded bg-light h-100">
+            <div class="fw-bold text-dark mb-2">1. Chọn đúng phạm vi</div>
+            <div class="text-secondary small">Toàn bộ khi cập nhật master `data` từ mọi tab tháng; chỉ một kỳ khi cần đẩy lại tháng cụ thể. Tab data chỉ nhận trường dùng lại, không nhận check/tiền/ngày quá hạn.</div>
+          </div>
+        </div>
+        <div class="col-md-6">
+          <div class="p-3 border rounded bg-light h-100">
+            <div class="fw-bold text-dark mb-2">2. Kiểm tra dữ liệu trước</div>
+            <div class="text-secondary small">Đọc số dòng, khách thiếu GPS và ấp trùng thực tế để biết có cần dọn trước khi ghi.</div>
+          </div>
+        </div>
+        <div class="col-md-6">
+          <div class="p-3 border rounded bg-light h-100">
+            <div class="fw-bold text-dark mb-2">3. Đồng bộ địa chỉ / GPS ấp</div>
+            <div class="text-secondary small">Chạy "Đồng bộ địa chỉ vào AP" rồi "Gán GPS từ AP sang khách hàng" theo đúng thứ tự.</div>
+          </div>
+        </div>
+        <div class="col-md-6">
+          <div class="p-3 rounded bg-light h-100 border border-warning-subtle">
+            <div class="fw-bold text-dark mb-2">4. Ghi log để truy vết</div>
+            <div class="text-secondary small">Log chỉ nằm trên trình duyệt hiện tại. Thao tác ghi sheet không thể hoàn tác bằng trang này.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="auth.js"></script>
+  <script src="api.js"></script>
+  <script>
+    const menuTarget = document.getElementById('sharedMenu');
+    if (menuTarget) {
+      menuTarget.innerHTML = `
+        <div class="d-flex justify-content-between align-items-center mb-3 bg-white p-3 rounded shadow-sm flex-wrap gap-2">
+          <div>
+            <h4 class="mb-0 fw-bold text-warning">🏡 F88</h4>
+          </div>
+          <div class="d-flex align-items-center gap-2 flex-wrap">
+            <a href="index.html" class="btn btn-primary btn-sm fw-bold">📋 Danh sách</a>
+            <a href="map.html" class="btn btn-danger btn-sm fw-bold">🗺️ Bản đồ</a>
+            <div class="dropdown">
+              <button class="btn btn-outline-secondary btn-sm fw-bold dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">☰ Trang khác</button>
+              <ul class="dropdown-menu dropdown-menu-end shadow-sm border-0">
+                <li><a class="dropdown-item" href="ap.html">🏡 Ấp</a></li>
+                <li><a class="dropdown-item" href="payment.html">💰 Khách nguồn</a></li>
+                <li><a class="dropdown-item active" href="sync.html" aria-current="page">🔄 Đồng bộ</a></li>
+                <li><hr class="dropdown-divider" /></li>
+                <li><button class="dropdown-item text-danger" type="button" onclick="window.F88Auth.logout()">🔒 Đăng xuất</button></li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+    }
+
+    function showToast(msg, type = 'success') {
+      const toastContainer = document.getElementById('toast-container');
+      if (!toastContainer) return;
+      const id = 'toast_' + Date.now();
+      const color = type === 'danger' ? 'danger' : type === 'warning' ? 'warning' : type === 'primary' ? 'primary' : 'success';
+      toastContainer.insertAdjacentHTML('beforeend', `
+        <div id="${id}" class="toast align-items-center text-white bg-${color} border-0 shadow show mb-2">
+          <div class="d-flex">
+            <div class="toast-body fw-bold">${escapeHtml(msg)}</div>
+          </div>
+        </div>
+      `);
+      setTimeout(() => document.getElementById(id)?.remove(), 2600);
+    }
+
+    function getSyncScope() {
+      const selected = document.querySelector('input[name="syncScope"]:checked')?.value || 'all';
+      const targetMonth = document.getElementById('monthSelect').value;
+      return {
+        selected,
+        targetMonth,
+        label: selected === 'month' ? (targetMonth ? 'Kỳ ' + targetMonth : 'chưa chọn kỳ') : 'toàn bộ dữ liệu'
+      };
+    }
+
+    function getSyncTargetMonth() {
+      const scope = getSyncScope();
+      return scope.selected === 'month' ? scope.targetMonth : '';
+    }
+
+    function logSyncAction(action, result, detail) {
+      const logs = JSON.parse(localStorage.getItem('f88_sync_logs') || '[]');
+      logs.unshift({
+        time: new Date().toLocaleString('vi-VN'),
+        action,
+        result,
+        detail
+      });
+      localStorage.setItem('f88_sync_logs', JSON.stringify(logs.slice(0, 20)));
+      renderSyncLogs();
+    }
+
+    function renderSyncLogs() {
+      const logs = JSON.parse(localStorage.getItem('f88_sync_logs') || '[]');
+      const tbody = document.getElementById('syncLogList');
+      if (!tbody) return;
+      if (!logs.length) {
+        tbody.innerHTML = '<tr><td colspan="3" class="text-muted text-center">Chưa có log hoạt động</td></tr>';
+        return;
+      }
+      tbody.innerHTML = logs.map((item) => `
+        <tr>
+          <td class="small text-secondary">${escapeHtml(item.time)}</td>
+          <td class="small fw-bold">${escapeHtml(item.action)}</td>
+          <td class="small ${item.result === 'success' ? 'text-success' : 'text-danger'}">${escapeHtml(item.detail)}</td>
+        </tr>
+      `).join('');
+    }
+
+    function clearSyncLogs() {
+      localStorage.setItem('f88_sync_logs', JSON.stringify([]));
+      renderSyncLogs();
+      showToast('Đã xóa nhật ký hoạt động.', 'warning');
+    }
+
+    function getScopeSummary() {
+      const scope = getSyncScope();
+      return scope.selected === 'month'
+        ? `Xử lý dữ liệu theo kỳ ${scope.targetMonth || '(chưa chọn)'}.`
+        : 'Xử lý toàn bộ dữ liệu hiện có.';
+    }
+
+    function normalizeSyncText(value) {
+      return String(value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    }
+
+    function hasAnyGpsValue(row) {
+      const fields = ['GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5', 'GPS_AP_NEW', 'GPS_AP_OLD'];
+      return fields.some((field) => String(row[field] || row[field.toLowerCase()] || '').trim());
+    }
+
+    function buildApDuplicateKey(row) {
+      const parts = [
+        normalizeSyncText(row.ap || row.AP),
+        normalizeSyncText(row.xaphuong || row['xaphuong']),
+        normalizeSyncText(row.quanhuyen || row['quanhuyen'] || ''),
+        normalizeSyncText(row.tinhtp || row['tinhtp'])
+      ].filter(Boolean);
+      return parts.join('|');
+    }
+
+    async function loadMonths() {
+      try {
+        const result = await window.F88_API.fetch('getMonths');
+        const months = Array.isArray(result.months) ? result.months : [];
+        const select = document.getElementById('monthSelect');
+        if (!select) return;
+        select.innerHTML = '<option value="">-- Chọn kỳ --</option>';
+        months.forEach((month) => {
+          const option = document.createElement('option');
+          option.value = month;
+          option.textContent = 'Kỳ ' + month;
+          select.appendChild(option);
+        });
+        if (months.length) {
+          select.value = months[0];
+        }
+      } catch (error) {
+        showToast('Không thể tải danh sách kỳ tháng.', 'danger');
+      }
+      refreshSyncSummary({ silent: true });
+    }
+
+    function requireMonthForScope(scope) {
+      if (scope.selected === 'month' && !scope.targetMonth) {
+        showToast('Vui lòng chọn kỳ tháng hoặc chuyển sang "Toàn bộ dữ liệu".', 'warning');
+        return false;
+      }
+      return true;
+    }
+
+    async function syncDataFromSheets() {
+      const scope = getSyncScope();
+      if (!requireMonthForScope(scope)) return;
+      if (!window.confirm('Đồng bộ ' + scope.label + ' sang tab data?\nChỉ trường dùng lại được ghi sang data; dữ liệu theo kỳ trong tab tháng được giữ nguyên.')) return;
+      try {
+        const result = await window.F88_API.post('syncDataFromSheets', { targetMonth: getSyncTargetMonth() });
+        const success = result && result.success !== false;
+        const msg = result && result.message ? result.message : 'Đồng bộ dữ liệu thành công.';
+        showToast(msg, success ? 'success' : 'danger');
+        logSyncAction('Đồng bộ sang data', success ? 'success' : 'error', scope.label);
+        if (success) refreshSyncSummary({ silent: true });
+      } catch (error) {
+        showToast('Lỗi đồng bộ dữ liệu: ' + error.message, 'danger');
+        logSyncAction('Đồng bộ dữ liệu', 'error', error.message);
+      }
+    }
+
+    async function syncAddressToApTabs() {
+      const scope = getSyncScope();
+      if (!requireMonthForScope(scope)) return;
+      try {
+        const result = await window.F88_API.post('syncAddressToApTabs', { targetMonth: getSyncTargetMonth() });
+        const success = result && result.success !== false;
+        const msg = result && result.message ? result.message : 'Đồng bộ AP thành công.';
+        showToast(msg, success ? 'success' : 'danger');
+        logSyncAction('Đồng bộ địa chỉ AP', success ? 'success' : 'error', scope.label);
+        if (success) refreshSyncSummary({ silent: true });
+      } catch (error) {
+        showToast('Lỗi đồng bộ AP: ' + error.message, 'danger');
+        logSyncAction('Đồng bộ địa chỉ AP', 'error', error.message);
+      }
+    }
+
+    async function assignGpsFromApTabs() {
+      const scope = getSyncScope();
+      if (!requireMonthForScope(scope)) return;
+      try {
+        const result = await window.F88_API.post('assignGpsFromApTabs', { targetMonth: getSyncTargetMonth() });
+        const success = result && result.success !== false;
+        const msg = result && result.message ? result.message : 'Gán GPS thành công.';
+        showToast(msg, success ? 'success' : 'danger');
+        logSyncAction('Gán GPS', success ? 'success' : 'error', scope.label);
+        if (success) refreshSyncSummary({ silent: true });
+      } catch (error) {
+        showToast('Lỗi gán GPS: ' + error.message, 'danger');
+        logSyncAction('Gán GPS', 'error', error.message);
+      }
+    }
+
+    async function removeDuplicateApData() {
+      const scope = getSyncScope();
+      try {
+        const messages = [];
+        let allSuccess = true;
+        for (const tabName of ['ap_new', 'ap_old']) {
+          const result = await window.F88_API.post('removeDuplicateAp', { tabName });
+          const success = result && result.success !== false;
+          allSuccess = allSuccess && success;
+          messages.push((tabName === 'ap_new' ? 'Ấp mới: ' : 'Ấp cũ: ') + ((result && result.message) || (success ? 'đã dọn.' : 'lỗi.')));
+        }
+        showToast(messages.join(' | '), allSuccess ? 'success' : 'danger');
+        logSyncAction('Dọn trùng ấp', allSuccess ? 'success' : 'error', scope.label);
+        if (allSuccess) refreshSyncSummary({ silent: true });
+      } catch (error) {
+        showToast('Lỗi dọn dẹp ấp: ' + error.message, 'danger');
+        logSyncAction('Dọn trùng ấp', 'error', error.message);
+      }
+    }
+
+    async function ensureRequiredColumns() {
+      const scope = getSyncScope();
+      if (!requireMonthForScope(scope)) return;
+      if (!window.confirm('Thêm các cột còn thiếu vào tab data, tab tháng và tab ấp?\nChỉ thêm cột, không xoá dữ liệu. Phạm vi: ' + scope.label)) return;
+      try {
+        const result = await window.F88_API.post('ensureRequiredColumns', { targetMonth: getSyncTargetMonth() });
+        const success = result && result.success !== false;
+        const msg = result && result.message ? result.message : 'Đã kiểm tra cột.';
+        showToast(msg, success ? 'success' : 'danger');
+        logSyncAction('Thêm cột thiếu', success ? 'success' : 'error', scope.label + ' — ' + msg);
+        if (success) inspectColumns();
+      } catch (error) {
+        showToast('Lỗi thêm cột: ' + error.message, 'danger');
+        logSyncAction('Thêm cột thiếu', 'error', error.message);
+      }
+    }
+
+    let columnAuditState = null;
+    const COLUMN_ROLE_LABELS = {
+      data: 'Tab data (dùng lại)',
+      month: 'Tab kỳ tháng',
+      ap_new: 'Tab ấp mới',
+      ap_old: 'Tab ấp cũ',
+      history: 'Tab lịch sử'
+    };
+
+    function auditStatusBadge(column) {
+      if (column.status === 'keep') return '<span class="badge bg-success">Giữ</span>';
+      if (column.status === 'delete') return '<span class="badge bg-danger">Thừa</span>';
+      return '<span class="badge bg-warning text-dark">Xem lại</span>';
+    }
+
+    function renderSheetAudit(sheet) {
+      const roleLabel = COLUMN_ROLE_LABELS[sheet.role] || sheet.role;
+      if (!sheet.exists) {
+        return `<div class="border rounded p-2 mb-2 small text-danger">Tab <b>${escapeHtml(sheet.name)}</b> chưa tồn tại — bấm "Thêm cột còn thiếu" để tạo.</div>`;
+      }
+      const missing = sheet.missing || [];
+      const warnings = (sheet.warnings || []).map((warning) => `<div class="small text-warning-emphasis">⚠️ ${escapeHtml(warning)}</div>`).join('');
+      const missingLine = missing.length
+        ? `<div class="small text-danger mb-1">Thiếu cột bắt buộc: <b>${missing.map(escapeHtml).join(', ')}</b></div>`
+        : '';
+      const rows = sheet.columns.map((column) => {
+        const canSelect = column.status !== 'keep';
+        return `<tr class="${column.status === 'delete' ? 'table-danger' : column.status === 'review' ? 'table-warning' : ''}">
+          <td class="text-center"><input class="form-check-input column-delete-check" type="checkbox"
+            data-sheet="${escapeHtml(sheet.name)}" data-index="${column.index}"
+            data-header="${escapeHtml(column.header)}" data-status="${column.status}" ${canSelect ? '' : 'disabled'} /></td>
+          <td class="text-secondary">${column.index}</td>
+          <td class="fw-bold">${escapeHtml(column.header)}</td>
+          <td class="text-secondary">${column.filled}/${column.totalRows}</td>
+          <td>${auditStatusBadge(column)}</td>
+          <td class="small text-secondary">${escapeHtml(column.reason)}</td>
+        </tr>`;
+      }).join('');
+      const hasIssues = missing.length || warnings || sheet.deletableCount || sheet.reviewCount;
+      return `<details class="border rounded mb-2" ${hasIssues ? 'open' : ''}>
+        <summary class="p-2 small fw-bold">${escapeHtml(sheet.name)} — ${escapeHtml(roleLabel)} · ${sheet.rows} dòng, ${sheet.columns.length} cột` +
+        (missing.length ? ` <span class="badge bg-danger ms-1">thiếu ${missing.length}</span>` : '') +
+        (sheet.deletableCount ? ` <span class="badge bg-secondary ms-1">thừa ${sheet.deletableCount}</span>` : '') +
+        `</summary>
+        <div class="px-2 pb-2">
+          ${warnings}
+          ${missingLine}
+          <div style="max-height:320px;overflow:auto">
+            <table class="table table-sm table-bordered align-middle mb-2" style="font-size:12px">
+              <thead class="table-light"><tr>
+                <th style="width:34px"></th><th style="width:40px">#</th><th>Tiêu đề</th>
+                <th style="width:80px">Dữ liệu</th><th style="width:90px">Đánh giá</th><th>Lý do</th>
+              </tr></thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+          <button class="btn btn-outline-danger btn-sm" data-sheet="${escapeHtml(sheet.name)}" onclick="deleteSelectedColumns(this)">🗑️ Xoá cột đã chọn ở tab này</button>
+        </div>
+      </details>`;
+    }
+
+    function renderColumnAudit(report) {
+      columnAuditState = report;
+      const summary = report.summary || {};
+      const summaryNode = document.getElementById('columnAuditSummary');
+      if (summaryNode) {
+        summaryNode.innerHTML = `Đã kiểm tra ${summary.sheets || 0} tab: thiếu <b>${summary.missing || 0}</b> cột, thừa <b>${summary.deletable || 0}</b> cột, cần xem lại <b>${summary.review || 0}</b> cột. ` +
+          (report.month ? `Phạm vi: kỳ ${escapeHtml(report.month)}.` : 'Phạm vi: tất cả tab tháng.');
+      }
+      const container = document.getElementById('columnAuditResult');
+      if (container) container.innerHTML = (report.sheets || []).map(renderSheetAudit).join('');
+    }
+
+    async function inspectColumns() {
+      const month = getSyncTargetMonth();
+      const container = document.getElementById('columnAuditResult');
+      if (container) container.innerHTML = '<div class="small text-secondary">Đang đọc cấu trúc cột...</div>';
+      try {
+        const report = await window.F88_API.fetch('inspectColumns', month ? { month } : {});
+        if (!report || report.success === false) {
+          throw new Error(report && report.message ? report.message : 'Không đọc được cấu trúc cột.');
+        }
+        renderColumnAudit(report);
+        logSyncAction('Kiểm tra cột', 'success', month ? 'Kỳ ' + month : 'Tất cả tháng');
+      } catch (error) {
+        if (container) container.innerHTML = '';
+        showToast('Lỗi kiểm tra cột: ' + error.message, 'danger');
+        logSyncAction('Kiểm tra cột', 'error', error.message);
+      }
+    }
+
+    function clearFrontendDataCaches() {
+      Object.keys(localStorage)
+        .filter((key) => key.startsWith('f88_sheet_cache_') || key.startsWith('f88_map_cache_'))
+        .forEach((key) => localStorage.removeItem(key));
+    }
+
+    async function deleteSelectedColumns(button) {
+      const sheetName = button.dataset.sheet;
+      const boxes = Array.from(document.querySelectorAll('#columnAuditResult input.column-delete-check:checked'))
+        .filter((box) => box.dataset.sheet === sheetName);
+      if (!boxes.length) {
+        showToast('Chưa chọn cột nào ở tab này.', 'warning');
+        return;
+      }
+      const items = boxes.map((box) => ({ index: Number(box.dataset.index), header: box.dataset.header }));
+      const reviewCount = boxes.filter((box) => box.dataset.status === 'review').length;
+      const lines = items.map((item) => '• ' + item.header).join('\n');
+      const extra = reviewCount ? `\n\nCó ${reviewCount} cột "xem lại" (có thể đang chứa dữ liệu).` : '';
+      const monthNote = /^\d{6}$/.test(sheetName) ? '\n\nCột trùng tab data sẽ được chuyển giá trị sang data trước khi xoá.' : '';
+      if (!window.confirm(`Xoá ${items.length} cột ở tab ${sheetName}?\n${lines}${extra}${monthNote}\n\nThao tác không thể hoàn tác.`)) return;
+      try {
+        const result = await window.F88_API.post('deleteUnusedColumns', { sheetName, columns: items });
+        const success = result && result.success !== false;
+        const msg = result && result.message ? result.message : 'Đã xoá cột.';
+        showToast(msg, success ? 'success' : 'danger');
+        logSyncAction('Xoá cột', success ? 'success' : 'error', sheetName + ' — ' + msg);
+        if (success) {
+          clearFrontendDataCaches();
+          inspectColumns();
+        }
+      } catch (error) {
+        showToast('Lỗi xoá cột: ' + error.message, 'danger');
+        logSyncAction('Xoá cột', 'error', error.message);
+      }
+    }
+
+    async function refreshSyncSummary(options = {}) {
+      const scope = getSyncScope();
+      const month = getSyncTargetMonth();
+      const monthLabel = scope.selected === 'month'
+        ? (month ? 'Kỳ ' + month : 'Chưa chọn kỳ')
+        : 'Tất cả dữ liệu';
+      document.getElementById('currentMonthLabel').textContent = monthLabel;
+      const syncHint = document.getElementById('syncDataTargetHint');
+      if (syncHint) syncHint.textContent = 'Phạm vi đồng bộ: ' + scope.label + ' (chỉ trường dùng lại được ghi sang data).';
+      const previewNode = document.getElementById('dryRunPreviewText');
+      if (previewNode) previewNode.textContent = 'Đang đọc dữ liệu thực tế...';
+
+      try {
+        const [dataResult, apResult] = await Promise.all([
+          window.F88_API.fetch('getData', { month }),
+          window.F88_API.fetch('getApData')
+        ]);
+
+        const rows = Array.isArray(dataResult.data) ? dataResult.data : [];
+        const apRows = [
+          ...(Array.isArray(apResult.ap_new) ? apResult.ap_new : []),
+          ...(Array.isArray(apResult.ap_old) ? apResult.ap_old : [])
+        ];
+        const missingGps = rows.filter((row) => !hasAnyGpsValue(row)).length;
+        const duplicateMap = new Map();
+        apRows.forEach((row) => {
+          const key = buildApDuplicateKey(row);
+          if (!key) return;
+          duplicateMap.set(key, (duplicateMap.get(key) || 0) + 1);
+        });
+        const duplicates = Array.from(duplicateMap.values()).reduce((sum, count) => sum + Math.max(count - 1, 0), 0);
+
+        document.getElementById('newDataCount').textContent = String(rows.length);
+        document.getElementById('gpsMissingCount').textContent = String(missingGps);
+        document.getElementById('duplicateCount').textContent = String(duplicates);
+
+        if (previewNode) {
+          previewNode.textContent = `${scope.label}: ${rows.length} dòng, ${missingGps} khách thiếu GPS, ${duplicates} ấp trùng (${apRows.length} dòng ấp).`;
+        }
+
+        if (!options.silent) {
+          showToast('Đã kiểm tra dữ liệu thực tế.', 'primary');
+          logSyncAction('Kiểm tra dữ liệu', 'success', `${scope.label}: ${rows.length} dòng, ${missingGps} thiếu GPS, ${duplicates} trùng ấp`);
+        }
+      } catch (error) {
+        if (previewNode) previewNode.textContent = 'Không đọc được dữ liệu. Kiểm tra kết nối API.';
+        if (!options.silent) {
+          showToast('Lỗi kiểm tra dữ liệu: ' + error.message, 'danger');
+          logSyncAction('Kiểm tra dữ liệu', 'error', error.message);
+        }
+      }
+    }
+
+    function attachSyncScopeEvents() {
+      document.querySelectorAll('input[name="syncScope"]').forEach((radio) => {
+        radio.addEventListener('change', () => refreshSyncSummary({ silent: true }));
+      });
+      const monthSelect = document.getElementById('monthSelect');
+      if (monthSelect) monthSelect.addEventListener('change', () => refreshSyncSummary({ silent: true }));
+    }
+
+    window.F88Auth.whenReady(function () {
+      renderSyncLogs();
+      attachSyncScopeEvents();
+      loadMonths();
+    });
+  </script>
+</body>
+</html>

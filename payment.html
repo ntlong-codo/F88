@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F88 - Thanh toán</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" />
+  <style>
+    body { background: #f4f6f9; font-size: 15px; }
+    .customer-card { background: #fff; border-radius: 12px; border-left: 5px solid #198754; padding: 14px; box-shadow: 0 2px 8px rgba(0,0,0,.05); margin-bottom: 12px; }
+    .customer-card.payment-settled { border-left-color: #adb5bd; background: #f8f9fa; box-shadow: none; }
+    .badge-status { font-size: 11px; }
+    .btn { min-height: 42px; }
+    .compact-filter-wrap {
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 14px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.04);
+      padding: 10px 12px;
+    }
+    .compact-filter-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: end;
+      gap: 8px;
+    }
+    .compact-filter-item {
+      flex: 1 1 180px;
+      min-width: 0;
+    }
+    .compact-filter-item .form-label {
+      margin-bottom: 4px;
+      font-size: 11px;
+      letter-spacing: 0.02em;
+    }
+    .compact-action-group {
+      display: flex;
+      gap: 8px;
+      flex: 1 1 180px;
+      min-width: 180px;
+    }
+    .compact-action-group .btn {
+      min-height: 38px;
+      flex: 1 1 0;
+    }
+    @media (max-width: 767.98px) {
+      .compact-filter-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+      .compact-action-group {
+        grid-column: 1 / -1;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="container py-4">
+    <div class="d-flex justify-content-between align-items-center mb-3 bg-white p-3 rounded shadow-sm flex-wrap gap-2">
+      <div>
+        <h4 class="mb-0 fw-bold text-success">💰 Khách thanh toán F88</h4>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <a href="index.html" class="btn btn-primary btn-sm fw-bold">📋 Danh sách</a>
+        <a href="map.html" class="btn btn-danger btn-sm fw-bold">🗺️ Bản đồ</a>
+        <div class="dropdown">
+          <button class="btn btn-outline-secondary btn-sm fw-bold dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">☰ Trang khác</button>
+          <ul class="dropdown-menu dropdown-menu-end shadow-sm border-0">
+            <li><a class="dropdown-item" href="ap.html">🏡 Ấp</a></li>
+            <li><a class="dropdown-item active" href="payment.html" aria-current="page">💰 Khách nguồn</a></li>
+            <li><a class="dropdown-item" href="sync.html">🔄 Đồng bộ</a></li>
+            <li><hr class="dropdown-divider" /></li>
+            <li><button class="dropdown-item text-danger" type="button" onclick="window.F88Auth.logout()">🔒 Đăng xuất</button></li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="compact-filter-wrap mb-3">
+      <div class="compact-filter-row">
+        <div class="compact-filter-item">
+          <label class="form-label fw-bold small mb-1">Kỳ tháng:</label>
+          <select id="paymentMonth" class="form-select form-select-sm" onchange="loadPaymentCustomers()"></select>
+        </div>
+        <div class="compact-filter-item">
+          <label class="form-label fw-bold small mb-1">Hiển thị:</label>
+          <select id="paymentMode" class="form-select form-select-sm" onchange="loadPaymentCustomers()">
+            <option value="this_month">Tháng này</option>
+            <option value="previous_month">Tháng trước</option>
+            <option value="this_and_previous">Cả 2 tháng</option>
+          </select>
+        </div>
+        <div class="compact-action-group">
+          <button class="btn btn-success btn-sm" onclick="loadPaymentCustomers()">🔄 Tải</button>
+          <button class="btn btn-outline-secondary btn-sm" onclick="resetPaymentFilters()">Làm mới</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="row g-2 mb-3 text-secondary small">
+      <div class="col-6 col-md-3"><span class="badge bg-primary">Cần theo dõi: <b id="paymentTotal">0</b></span></div>
+      <div class="col-6 col-md-3"><span class="badge bg-success">Đã TT tháng này: <b id="paymentPaid">0</b></span></div>
+      <div class="col-6 col-md-3"><span class="badge bg-warning text-dark">Chưa TT: <b id="paymentUnpaid">0</b></span></div>
+      <div class="col-6 col-md-3"><span class="badge bg-secondary">Đã tất toán: <b id="paymentSettled">0</b></span></div>
+    </div>
+
+    <div id="paymentList" class="mt-2"></div>
+  </div>
+
+  <div id="toast-container" class="position-fixed bottom-0 end-0 p-3" style="z-index:1060;"></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="auth.js"></script>
+  <script src="api.js"></script>
+  <script>
+    function normalizeMonthKey(value) {
+      const text = String(value || '').trim();
+      if (!text) return '';
+      const noSpace = text.replace(/tháng/gi, '').replace(/\s+/g, '');
+      const slash = noSpace.match(/(\d{1,2})[\/\-.](\d{4})/);
+      if (slash) return slash[1].padStart(2, '0') + slash[2];
+      const reverse = noSpace.match(/(\d{4})[\/\-.](\d{1,2})/);
+      if (reverse) return reverse[2].padStart(2, '0') + reverse[1];
+      const compact = noSpace.match(/(\d{1,2})(\d{4})/);
+      if (compact) return compact[1].padStart(2, '0') + compact[2];
+      return noSpace;
+    }
+
+    function formatMonthLabel(value) {
+      const normalized = normalizeMonthKey(value);
+      if (!normalized) return 'Tất cả';
+      if (/^\d{6}$/.test(normalized)) return normalized.slice(0, 2) + '/' + normalized.slice(2);
+      return normalized;
+    }
+
+    function escapeHtml(value) {
+      return String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#039;');
+    }
+
+    function showToast(message, type = 'primary') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      toast.className = 'toast align-items-center text-white bg-' + type + ' border-0 show';
+      toast.role = 'alert';
+      toast.innerHTML = '<div class="d-flex"><div class="toast-body">' + escapeHtml(message) + '</div><button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button></div>';
+      container.appendChild(toast);
+      setTimeout(() => toast.remove(), 2600);
+    }
+
+    function readPaymentMonthsCache() {
+      try {
+        const raw = localStorage.getItem('f88_months_cache');
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!parsed) return [];
+        if (Array.isArray(parsed.months)) return parsed.months;
+        if (Array.isArray(parsed.data)) return parsed.data;
+        return [];
+      } catch (error) {
+        return [];
+      }
+    }
+
+    function writePaymentMonthsCache(months) {
+      try {
+        localStorage.setItem('f88_months_cache', JSON.stringify({ updatedAt: Date.now(), months: Array.isArray(months) ? months : [] }));
+      } catch (error) {
+        console.warn('Payment months cache write failed:', error);
+      }
+    }
+
+    function applyPaymentMonths(months) {
+      const valid = months.filter((m) => String(m).trim() && String(m).toLowerCase() !== 'ap_new' && String(m).toLowerCase() !== 'ap_old');
+      const monthSelect = document.getElementById('paymentMonth');
+      const preferred = window.__paymentDefaultMonth || '';
+      monthSelect.innerHTML = '<option value="">-- Chọn kỳ --</option>';
+      valid.forEach((month) => {
+        const option = document.createElement('option');
+        option.value = normalizeMonthKey(month);
+        option.textContent = 'Kỳ ' + formatMonthLabel(month);
+        monthSelect.appendChild(option);
+      });
+      const options = Array.from(monthSelect.options).map((option) => option.value).filter(Boolean);
+      monthSelect.value = options.includes(preferred) ? preferred : (options[0] || '');
+      window.__paymentDefaultMonth = monthSelect.value;
+      return monthSelect.value;
+    }
+
+    async function initPaymentPage() {
+      const cachedMonths = readPaymentMonthsCache();
+      if (cachedMonths.length) {
+        applyPaymentMonths(cachedMonths);
+        loadPaymentCustomers();
+      }
+
+      try {
+        const monthsResult = await window.F88_API.fetch('getMonths');
+        const months = Array.isArray(monthsResult.months) ? monthsResult.months : [];
+        if (!months.length) {
+          if (!cachedMonths.length) loadPaymentCustomers();
+          return;
+        }
+        writePaymentMonthsCache(months);
+        const monthSelect = document.getElementById('paymentMonth');
+        const previous = monthSelect.value;
+        const next = applyPaymentMonths(months);
+        if (!cachedMonths.length || next !== previous) {
+          loadPaymentCustomers();
+        }
+      } catch (error) {
+        if (!cachedMonths.length) {
+          showToast('Không thể tải danh sách kỳ tháng', 'danger');
+        }
+      }
+    }
+
+    function readPaymentSheetCache(monthKey) {
+      try {
+        const raw = localStorage.getItem('f88_sheet_cache_' + (monthKey || 'all'));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !Array.isArray(parsed.data) || !parsed.data.length) return null;
+        return { data: parsed.data, updatedAt: Number(parsed.updatedAt) || 0 };
+      } catch (error) {
+        return null;
+      }
+    }
+
+    function writePaymentSheetCache(monthKey, rows) {
+      if (!monthKey || !Array.isArray(rows) || !rows.length) return;
+      try {
+        localStorage.setItem('f88_sheet_cache_' + monthKey, JSON.stringify({ updatedAt: Date.now(), data: rows }));
+      } catch (error) {
+        console.warn('Payment cache write failed:', error);
+      }
+    }
+
+    async function loadPaymentCustomers() {
+      const monthSelect = document.getElementById('paymentMonth');
+      const month = monthSelect.value || window.__paymentDefaultMonth || (monthSelect.options[1] ? monthSelect.options[1].value : '');
+      const mode = document.getElementById('paymentMode').value;
+      const needsPreviousMonth = mode === 'previous_month' || mode === 'this_and_previous';
+      const listNode = document.getElementById('paymentList');
+      const monthKey = normalizeMonthKey(month || '');
+      const previousMonth = needsPreviousMonth ? getPreviousMonthKey(monthKey) : '';
+      const cachedCurrentRows = (monthKey && readPaymentSheetCache(monthKey)?.data) || [];
+      const cachedPreviousRows = (previousMonth && readPaymentSheetCache(previousMonth)?.data) || [];
+      const hasCached = cachedCurrentRows.length > 0 || cachedPreviousRows.length > 0;
+
+      if (hasCached) {
+        renderPaymentRows(cachedCurrentRows, cachedPreviousRows, { monthKey, previousMonth, mode, listNode, isCached: true });
+      } else {
+        listNode.innerHTML = '<div class="text-center text-muted py-5">Đang tải khách hàng thanh toán...</div>';
+      }
+
+      try {
+        const [currentMonthRes, previousMonthRes] = await Promise.all([
+          monthKey ? window.F88_API.fetch('getData', { month: monthKey }) : Promise.resolve({ data: [] }),
+          previousMonth ? window.F88_API.fetch('getData', { month: previousMonth }) : Promise.resolve({ data: [] })
+        ]);
+
+        const currentRows = Array.isArray(currentMonthRes.data) ? currentMonthRes.data : [];
+        const previousRows = Array.isArray(previousMonthRes.data) ? previousMonthRes.data : [];
+        writePaymentSheetCache(monthKey, currentRows);
+        writePaymentSheetCache(previousMonth, previousRows);
+
+        renderPaymentRows(currentRows, previousRows, { monthKey, previousMonth, mode, listNode, isCached: false });
+      } catch (error) {
+        console.error(error);
+        if (!hasCached) {
+          listNode.innerHTML = '<div class="text-center text-danger py-5">Không tải được dữ liệu. Vui lòng thử lại.</div>';
+        }
+        showToast(hasCached ? 'Không tải được bản mới, đang dùng dữ liệu trên máy.' : 'Lỗi tải khách hàng thanh toán.', hasCached ? 'primary' : 'danger');
+      }
+    }
+
+    function renderPaymentRows(currentRows, previousRows, ctx) {
+      const { monthKey, previousMonth, mode, listNode, isCached } = ctx;
+      try {
+        const getPaymentAmount = (row) => Number(row.So_tien_thanh_toan || row['So_tien_thanh_toan'] || 0);
+        const isSettledRow = (row) => String(row.Trang_thai_hd || row['Trang_thai_hd'] || '').trim() === 'Đã tất toán';
+        const isPaidRow = (row) => getPaymentAmount(row) >= 500000 || isSettledRow(row);
+        const getCustomerKey = (row) => {
+          const identifier = row.so_hd || row['so_hd'] || row.Ten_khach_hang || row['Ten_khach_hang'] || row.sdt || row['sdt'] || '';
+          return String(identifier).trim().toLowerCase();
+        };
+
+        const currentPaidMap = new Map();
+        const currentRowMap = new Map();
+        currentRows.forEach((row) => {
+          const key = getCustomerKey(row);
+          if (!key) return;
+          currentRowMap.set(key, row);
+          if (isPaidRow(row)) currentPaidMap.set(key, row);
+        });
+
+        const absorbCurrentSettlement = (row) => {
+          const key = getCustomerKey(row);
+          const currentRow = key ? currentRowMap.get(key) : null;
+          if (!currentRow || !isSettledRow(currentRow)) return row;
+          return {
+            ...row,
+            ...currentRow,
+            rowMonth: normalizeMonthKey(currentRow.month || currentRow['month'] || currentRow['Kỳ'] || currentRow['Ky'] || monthKey || ''),
+            currentPaid: true
+          };
+        };
+
+        const previousSchedule = previousRows
+          .filter((row) => isPaidRow(row))
+          .map((row) => absorbCurrentSettlement({
+            ...row,
+            rowMonth: normalizeMonthKey(row.month || row['month'] || row['Kỳ'] || row['Ky'] || previousMonth || ''),
+            currentPaid: !!(getCustomerKey(row) && currentPaidMap.has(getCustomerKey(row)))
+          }));
+
+        const currentPaidRows = currentRows
+          .filter((row) => isPaidRow(row))
+          .map((row) => ({
+            ...row,
+            rowMonth: normalizeMonthKey(row.month || row['month'] || row['Kỳ'] || row['Ky'] || monthKey || ''),
+            currentPaid: true
+          }));
+
+        const seenKeys = new Set();
+        let filtered = [];
+        if (mode === 'this_month') {
+          filtered = currentPaidRows;
+        } else if (mode === 'previous_month') {
+          filtered = previousSchedule;
+        } else {
+          filtered = [...previousSchedule, ...currentPaidRows.filter((row) => !previousSchedule.some((prev) => getCustomerKey(prev) === getCustomerKey(row)))];
+        }
+
+        filtered = filtered.filter((row) => {
+          const key = getCustomerKey(row);
+          if (!key) return false;
+          if (seenKeys.has(key)) return false;
+          seenKeys.add(key);
+          return true;
+        });
+
+        filtered.sort((a, b) => {
+          const paidSort = Number(Boolean(b.currentPaid)) - Number(Boolean(a.currentPaid));
+          if (paidSort !== 0) return paidSort;
+          return getPaymentAmount(b) - getPaymentAmount(a);
+        });
+
+        const settledRows = filtered.filter((row) => isSettledRow(row));
+        const activeRows = filtered.filter((row) => !isSettledRow(row));
+
+        settledRows.sort((a, b) => {
+          const monthCompare = String(b.rowMonth || '').localeCompare(String(a.rowMonth || ''));
+          if (monthCompare !== 0) return monthCompare;
+          return getPaymentAmount(b) - getPaymentAmount(a);
+        });
+
+        document.getElementById('paymentTotal').textContent = String(activeRows.length);
+        document.getElementById('paymentPaid').textContent = String(activeRows.filter((r) => r.currentPaid).length);
+        document.getElementById('paymentUnpaid').textContent = String(activeRows.filter((r) => !r.currentPaid).length);
+        document.getElementById('paymentSettled').textContent = String(settledRows.length);
+
+        const renderPaymentCard = (row, settled) => {
+          const name = row.Ten_khach_hang || row['Ten_khach_hang'] || 'Khách hàng';
+          const soHd = row.so_hd || row['so_hd'] || '---';
+          const phone = row.sdt || row['sdt'] || '---';
+          const appointment = String(row.Ngay_hen || row['Ngay_hen'] || '').trim();
+          const amount = getPaymentAmount(row);
+          const rowMonth = normalizeMonthKey(row.rowMonth || row.month || row['month'] || row['Kỳ'] || row['Ky'] || monthKey || '');
+          const status = settled ? '✅ Đã tất toán' : (row.currentPaid ? 'Đã TT tháng này' : 'Chưa TT tháng này');
+          const statusClass = settled ? 'bg-secondary' : (row.currentPaid ? 'bg-success' : 'bg-warning text-dark');
+          const amountText = amount > 0 ? `${amount.toLocaleString()} VNĐ` : (settled ? 'Đã tất toán' : '0 VNĐ');
+          const phoneDigits = String(phone).replace(/[^\d+]/g, '');
+          const gpsText = String(row.GPS_Chinh || row['GPS_Chinh'] || row.GPS_1 || row['GPS_1'] || '').trim();
+          const gpsMatch = gpsText.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+          const callHtml = phoneDigits ? `<a class="btn btn-sm btn-outline-success" href="tel:${phoneDigits}">📞 Gọi</a>` : '';
+          const directionHtml = gpsMatch ? `<a class="btn btn-sm btn-outline-primary" href="https://www.google.com/maps/dir/?api=1&destination=${gpsMatch[1]},${gpsMatch[2]}" target="_blank" rel="noopener">🧭 Chỉ đường</a>` : '';
+          const actionHtml = callHtml || directionHtml ? `<div class="d-flex gap-2 mt-2 flex-wrap">${callHtml}${directionHtml}</div>` : '';
+          return `
+            <div class="customer-card${settled ? ' payment-settled' : ''}">
+              <div class="d-flex justify-content-between align-items-start gap-2">
+                <div>
+                  <div class="fw-bold ${settled ? 'text-secondary' : 'text-primary'}">${escapeHtml(name)}</div>
+                  <div class="small text-muted">HĐ: ${escapeHtml(soHd)} | SĐT: ${escapeHtml(phone)}</div>
+                  ${appointment ? `<div class="small text-warning-emphasis fw-bold">📆 Hẹn: ${escapeHtml(appointment)}</div>` : ''}
+                </div>
+                <span class="badge badge-status ${statusClass}">${status}</span>
+              </div>
+              <div class="d-flex justify-content-between mt-3 small text-secondary">
+                <span>💰 Số tiền: <b class="text-dark">${amountText}</b></span>
+                <span>📅 Kỳ: <b>${escapeHtml(formatMonthLabel(rowMonth || monthKey || ''))}</b></span>
+              </div>
+              ${actionHtml}
+            </div>
+          `;
+        };
+
+        const activeHtml = activeRows.length
+          ? activeRows.map((row) => renderPaymentCard(row, false)).join('')
+          : '<div class="text-center text-muted py-4 bg-white rounded shadow-sm mb-3">Không còn khách cần theo dõi thanh toán.</div>';
+
+        const settledHtml = settledRows.length
+          ? `
+            <div class="d-flex align-items-center justify-content-between gap-2 mt-4 mb-2">
+              <h6 class="fw-bold text-secondary mb-0">✅ Đã tất toán <span class="badge bg-secondary">${settledRows.length}</span></h6>
+              <button class="btn btn-sm btn-outline-secondary" type="button" data-bs-toggle="collapse" data-bs-target="#paymentSettledSection" aria-expanded="false" aria-controls="paymentSettledSection">
+                Hiện / Ẩn
+              </button>
+            </div>
+            <div class="collapse" id="paymentSettledSection">
+              ${settledRows.map((row) => renderPaymentCard(row, true)).join('')}
+            </div>
+          `
+          : '';
+
+        if (!activeRows.length && !settledRows.length) {
+          listNode.innerHTML = '<div class="text-center text-muted py-5">Không có khách hàng thanh toán trên 500.000 hoặc đã tất toán trong khoảng thời gian này.</div>';
+          return;
+        }
+
+        listNode.innerHTML = activeHtml + settledHtml;
+
+        if (!isCached) {
+          showToast('Đã tải ' + activeRows.length + ' khách cần theo dõi, ' + settledRows.length + ' khách đã tất toán.', 'success');
+        }
+      } catch (error) {
+        console.error(error);
+        listNode.innerHTML = '<div class="text-center text-danger py-4">Lỗi hiển thị danh sách thanh toán.</div>';
+      }
+    }
+
+    function getPreviousMonthKey(currentMonth) {
+      if (!currentMonth || !/^\d{6}$/.test(currentMonth)) return '';
+      const year = Number(currentMonth.slice(2));
+      const month = Number(currentMonth.slice(0, 2));
+      let prevMonth = month - 1;
+      let prevYear = year;
+      if (prevMonth <= 0) {
+        prevMonth = 12;
+        prevYear -= 1;
+      }
+      return String(prevMonth).padStart(2, '0') + String(prevYear);
+    }
+
+    function resetPaymentFilters() {
+      const monthSelect = document.getElementById('paymentMonth');
+      monthSelect.value = window.__paymentDefaultMonth || (monthSelect.options[1] ? monthSelect.options[1].value : '');
+      document.getElementById('paymentMode').value = 'this_month';
+      loadPaymentCustomers();
+    }
+
+    window.addEventListener('DOMContentLoaded', () => {
+      window.F88Auth.whenReady(() => {
+        initPaymentPage();
+      });
+    });
+
+    window.loadPaymentCustomers = loadPaymentCustomers;
+    window.resetPaymentFilters = resetPaymentFilters;
+  </script>
+</body>
+</html>
