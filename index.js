@@ -714,6 +714,10 @@ async function loadCustomerData(options = {}) {
   const cached = readSheetCache(month);
   const hasCached = !!(cached && Array.isArray(cached.data) && cached.data.length);
   const isFreshCache = hasCached && Date.now() - (cached.updatedAt || 0) < F88_DATA_CACHE_TTL_MS;
+  // Cache cũ thiếu GPS/phân loại/ghi chú (trường tab data): tải lại nền dù còn hạn.
+  const cacheNeedsReusable = hasCached && typeof window.F88_API.hasReusableValues === 'function'
+    ? !window.F88_API.hasReusableValues(cached.data)
+    : false;
 
   // Có dữ liệu trên máy: hiển thị ngay, không chờ sheet.
   if (hasCached) {
@@ -724,7 +728,7 @@ async function loadCustomerData(options = {}) {
       setLoadingStatus('Đã tải dữ liệu local', 'Hiển thị dữ liệu trên máy trước, đang kiểm tra bản mới ở nền...');
     }
 
-    if (autoRefresh && !isFreshCache) {
+    if (autoRefresh && (!isFreshCache || cacheNeedsReusable)) {
       const runRefresh = () => {
         triggerBackgroundFetchFromSheet({ month, fallbackRows: cached.data }).catch(() => {});
       };

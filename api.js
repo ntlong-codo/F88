@@ -15,8 +15,218 @@
     return value;
   }
 
+  // Dùng để phát hiện tab tháng chưa được bù từ tab data (các cột này bị bỏ khỏi tab tháng).
+  var DATA_ONLY_FIELDS = [
+    'Muc_do_kho', 'Ghi_chu', 'Nguoi_lien_he',
+    'GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5', 'Gps_Uu_Tien'
+  ];
+  var REUSABLE_FALLBACK_FIELDS = [
+    'Ten_khach_hang', 'sdt', 'Trang_thai_hd', 'Trang_thai_tim_nha', 'Muc_do_kho', 'Ghi_chu', 'Nguoi_lien_he',
+    'WARD_HO_KHAU', 'WARD_TAM_TRU', 'SHOPNAME',
+    'GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5',
+    'WARD_HO_KHAU_AP_NEW', 'WARD_HO_KHAU_AP_OLD', 'GPS_AP_NEW', 'GPS_AP_OLD', 'Gps_Uu_Tien', 'dalienhe_phone'
+  ];
+  var DATA_TAB_CACHE_KEY = 'f88_data_tab_cache_v1';
+  var DATA_TAB_TTL_MS = 15 * 60 * 1000;
+  var dataTabRequest = null;
+  var dataTabFailedAt = 0;
+
+  function isBlankValue(value) {
+    return value === undefined || value === null || String(value).trim() === '';
+  }
+
+  function pickField(row, field) {
+    if (!row) return undefined;
+    if (Object.prototype.hasOwnProperty.call(row, field)) return row[field];
+    var target = String(field).toLowerCase();
+    var keys = Object.keys(row);
+    for (var i = 0; i < keys.length; i += 1) {
+      if (keys[i].toLowerCase() === target) return row[keys[i]];
+    }
+    return undefined;
+  }
+
+  function normalizeKeyName(key) {
+    return String(key || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\s_.-]/g, '');
+  }
+
+  function findContractValue(row) {
+    if (!row) return '';
+    var keys = Object.keys(row);
+    for (var i = 0; i < keys.length; i += 1) {
+      var norm = normalizeKeyName(keys[i]);
+      if (norm === 'sohd' || norm === 'sohopdongcamco' || norm === 'sohopdong') {
+        if (!isBlankValue(row[keys[i]])) return row[keys[i]];
+      }
+    }
+    return '';
+  }
+
+  function findPhoneValue(row) {
+    if (!row) return '';
+    var keys = Object.keys(row);
+    for (var i = 0; i < keys.length; i += 1) {
+      var norm = normalizeKeyName(keys[i]);
+      if (norm === 'sdt' || norm === 'sodienthoai' || norm === 'dienthoai') {
+        if (!isBlankValue(row[keys[i]])) return row[keys[i]];
+      }
+    }
+    return '';
+  }
+
+  function normalizeContract(value) {
+    return String(value == null ? '' : value).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  }
+
+  function phoneDigits(value) {
+    return String(value == null ? '' : value).replace(/\D/g, '');
+  }
+
+  function buildSourceIndexes(sourceRows) {
+    var byContract = new Map();
+    var byPhone = new Map();
+    (sourceRows || []).forEach(function (row) {
+      var contract = normalizeContract(findContractValue(row));
+      if (contract && !byContract.has(contract)) byContract.set(contract, row);
+      var phone = phoneDigits(findPhoneValue(row));
+      if (phone.length >= 9 && !byPhone.has(phone)) byPhone.set(phone, row);
+    });
+    return { byContract: byContract, byPhone: byPhone };
+  }
+
+  function applySourceRows(rows, sourceRows) {
+    if (!rows || !rows.length || !sourceRows || !sourceRows.length) return;
+    var indexes = buildSourceIndexes(sourceRows);
+    rows.forEach(function (row) {
+      var contract = normalizeContract(findContractValue(row));
+      var phone = phoneDigits(findPhoneValue(row));
+      var source = (contract && indexes.byContract.get(contract)) ||
+        (phone.length >= 9 && indexes.byPhone.get(phone)) || null;
+      if (!source) return;
+      REUSABLE_FALLBACK_FIELDS.forEach(function (field) {
+        if (!isBlankValue(pickField(row, field))) return;
+        var value = pickField(source, field);
+        if (!isBlankValue(value)) row[field] = value;
+      });
+    });
+  }
+
+  function monthDateValue(monthKey) {
+    var digits = String(monthKey || '').replace(/\D/g, '');
+    if (digits.length !== 6) return -1;
+    var month = Number(digits.slice(0, 2));
+    var year = Number(digits.slice(2));
+    if (!month || !year) return -1;
+    return year * 100 + month;
+  }
+
+  function readDataTabCacheRows() {
+    try {
+      var raw = localStorage.getItem(DATA_TAB_CACHE_KEY);
+      if (!raw) return [];
+      var parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.data) || !parsed.updatedAt) return [];
+      if (Date.now() - Number(parsed.updatedAt) > DATA_TAB_TTL_MS) return [];
+      return parsed.data;
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function writeDataTabCacheRows(rows) {
+    try {
+      localStorage.setItem(DATA_TAB_CACHE_KEY, JSON.stringify({ updatedAt: Date.now(), data: rows }));
+    } catch (error) {
+      console.warn('Không ghi được cache tab data:', error);
+    }
+  }
+
+  function readPreviousCachedMonthRows(monthKey) {
+    try {
+      var targetValue = monthDateValue(monthKey);
+      if (targetValue < 0) return [];
+      var bestKey = '';
+      var bestValue = -1;
+      for (var i = 0; i < localStorage.length; i += 1) {
+        var key = localStorage.key(i);
+        if (!key || key.indexOf('f88_sheet_cache_') !== 0) continue;
+        var cachedMonth = key.slice('f88_sheet_cache_'.length);
+        if (!/^\d{6}$/.test(cachedMonth)) continue;
+        var value = monthDateValue(cachedMonth);
+        if (value >= 0 && value < targetValue && value > bestValue) {
+          bestValue = value;
+          bestKey = key;
+        }
+      }
+      if (!bestKey) return [];
+      var parsed = JSON.parse(localStorage.getItem(bestKey) || 'null');
+      return parsed && Array.isArray(parsed.data) ? parsed.data : [];
+    } catch (error) {
+      return [];
+    }
+  }
+
+  async function loadDataTabRows() {
+    var cachedRows = readDataTabCacheRows();
+    if (cachedRows.length) return cachedRows;
+    if (Date.now() - dataTabFailedAt < 60 * 1000) return [];
+    if (!dataTabRequest) {
+      dataTabRequest = (async function () {
+        try {
+          var url = window.F88_API.buildUrl('getData', {});
+          var response = await fetch(url, { method: 'GET' });
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          var json = await response.json();
+          var rows = json && Array.isArray(json.data) ? json.data : [];
+          if (rows.length) writeDataTabCacheRows(rows);
+          return rows;
+        } catch (error) {
+          dataTabFailedAt = Date.now();
+          console.warn('Không tải được tab data để bù trường khách hàng:', error);
+          return [];
+        } finally {
+          dataTabRequest = null;
+        }
+      })();
+    }
+    return dataTabRequest;
+  }
+
+  async function enrichGetDataRows(result, monthKey) {
+    var rows = result && Array.isArray(result.data) ? result.data : [];
+    if (!rows.length) return;
+    var hasDataOnlyValues = rows.some(function (row) {
+      return DATA_ONLY_FIELDS.some(function (field) { return !isBlankValue(pickField(row, field)); });
+    });
+    if (hasDataOnlyValues) return;
+    var dataRows = await loadDataTabRows();
+    applySourceRows(rows, dataRows);
+    applySourceRows(rows, readPreviousCachedMonthRows(monthKey));
+  }
+
+  function clearDataTabCache() {
+    try {
+      localStorage.removeItem(DATA_TAB_CACHE_KEY);
+    } catch (error) {
+      console.warn('Không xoá được cache tab data:', error);
+    }
+  }
+
+  // Cache cũ có thể thiếu trường khách hàng; trang cần biết để tải lại nền.
+  function hasReusableValues(rows) {
+    if (!Array.isArray(rows) || !rows.length) return false;
+    return rows.some(function (row) {
+      return DATA_ONLY_FIELDS.some(function (field) { return !isBlankValue(pickField(row, field)); });
+    });
+  }
+
   window.F88_API = {
     baseUrl: ensureUrl(window.F88_API_URL),
+    hasReusableValues: hasReusableValues,
 
     buildUrl(action, params) {
       const url = new URL(this.baseUrl);
@@ -54,7 +264,15 @@
           window.updateSyncStatusUi(true, 'Kết nối sheet đang hoạt động.');
         }
 
-        return response.json();
+        const json = await response.json();
+        if (action === 'getData' && params && params.month && json && Array.isArray(json.data)) {
+          try {
+            await enrichGetDataRows(json, params.month);
+          } catch (error) {
+            console.warn('Bù trường khách hàng từ tab data thất bại:', error);
+          }
+        }
+        return json;
       } catch (error) {
         if (typeof window.updateSyncStatusUi === 'function') {
           window.updateSyncStatusUi(false, 'Mất kết nối sheet, đang dùng cache cũ.');
@@ -81,6 +299,10 @@
 
         if (typeof window.updateSyncStatusUi === 'function') {
           window.updateSyncStatusUi(true, 'Đã lưu dữ liệu trực tiếp lên sheet.');
+        }
+
+        if (action === 'updateCustomer' || action === 'syncDataFromSheets' || action === 'deleteUnusedColumns') {
+          clearDataTabCache();
         }
 
         return response.json();

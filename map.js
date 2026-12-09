@@ -750,6 +750,9 @@ async function loadMapDataAndRender(options = {}) {
   const cached = mapCached || sharedCached;
   const hasCached = !!(cached && Array.isArray(cached.data) && cached.data.length);
   const isFreshCache = hasCached && Date.now() - (cached.updatedAt || 0) < MAP_DATA_CACHE_TTL_MS;
+  const cacheNeedsReusable = hasCached && window.F88_API && typeof window.F88_API.hasReusableValues === 'function'
+    ? !window.F88_API.hasReusableValues(cached.data)
+    : false;
 
   const applyRows = (rows, monthForLabel) => {
     window.mapState.allData = rows;
@@ -776,7 +779,7 @@ async function loadMapDataAndRender(options = {}) {
     updateMapSyncStatusUi(true, 'Dữ liệu local đang sẵn sàng.');
     finishButton('✅ Local');
 
-    if (autoRefresh && !isFreshCache && !window.__f88_mapRefreshing) {
+    if (autoRefresh && (!isFreshCache || cacheNeedsReusable) && !window.__f88_mapRefreshing) {
       if (background) {
         setMapBackgroundSyncState(true);
         setTimeout(() => {
