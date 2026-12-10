@@ -621,6 +621,47 @@
 
   <div id="toast-container"></div>
 
+  <div class="modal fade" id="customerApModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-scrollable">
+      <div class="modal-content">
+        <div class="modal-header">
+          <h5 class="modal-title">🏡 Cập nhật ấp</h5>
+          <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Đóng"></button>
+        </div>
+        <div class="modal-body">
+          <div id="customerApHeader" class="small text-muted mb-3"></div>
+
+          <div class="border rounded p-2 mb-3">
+            <div class="fw-bold small mb-2 text-danger">📍 Ấp cũ</div>
+            <label class="form-label small mb-1" for="customerApOldAddress">Địa chỉ ấp cũ</label>
+            <input type="text" id="customerApOldAddress" class="form-control form-control-sm mb-2" placeholder="Ấp, Xã, Huyện, Tỉnh">
+            <label class="form-label small mb-1" for="customerApOldGps">GPS ấp cũ</label>
+            <div class="input-group input-group-sm mb-2">
+              <input type="text" id="customerApOldGps" class="form-control" placeholder="Lat, Lng" oninput="updateCustomerApModalMapLinks()">
+              <button class="btn btn-outline-secondary" type="button" title="Lấy vị trí hiện tại" onclick="captureCustomerApGps('old')">📍</button>
+              <a id="customerApOldMap" href="#" target="_blank" rel="noopener" class="btn btn-outline-danger disabled">🗺️</a>
+            </div>
+            <button class="btn btn-outline-danger w-100" type="button" id="customerApOldSaveBtn" onclick="saveCustomerApOld()">Lưu ấp cũ</button>
+          </div>
+
+          <div class="border rounded p-2">
+            <div class="fw-bold small mb-2 text-primary">📍 Ấp mới (vị trí hiện tại của khách)</div>
+            <label class="form-label small mb-1" for="customerApNewAddress">Địa chỉ ấp mới</label>
+            <input type="text" id="customerApNewAddress" class="form-control form-control-sm mb-2" placeholder="Ấp, Xã, Huyện, Tỉnh">
+            <label class="form-label small mb-1" for="customerApNewGps">GPS ấp mới</label>
+            <div class="input-group input-group-sm mb-2">
+              <input type="text" id="customerApNewGps" class="form-control" placeholder="Lat, Lng" oninput="updateCustomerApModalMapLinks()">
+              <button class="btn btn-outline-secondary" type="button" title="Lấy vị trí hiện tại" onclick="captureCustomerApGps('new')">📍</button>
+              <a id="customerApNewMap" href="#" target="_blank" rel="noopener" class="btn btn-outline-danger disabled">🗺️</a>
+            </div>
+            <div class="small text-muted mb-2">Bấm lưu sẽ tự lấy GPS hiện tại tại vị trí khách.</div>
+            <button class="btn btn-primary w-100" type="button" id="customerApNewSaveBtn" onclick="saveCustomerApNew()">Lưu ấp mới (vị trí hiện tại)</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <div class="modal fade" id="customerHistoryModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-lg modal-dialog-scrollable">
       <div class="modal-content">
