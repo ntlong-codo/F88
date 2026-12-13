@@ -371,8 +371,13 @@
           const statusClass = settled ? 'bg-secondary' : (row.currentPaid ? 'bg-success' : 'bg-warning text-dark');
           const amountText = amount > 0 ? `${amount.toLocaleString()} VNĐ` : (settled ? 'Đã tất toán' : '0 VNĐ');
           const phoneDigits = String(phone).replace(/[^\d+]/g, '');
-          const gpsText = String(row.GPS_Chinh || row['GPS_Chinh'] || row.GPS_1 || row['GPS_1'] || '').trim();
-          const gpsMatch = gpsText.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+          const gpsFields = ['GPS_Chinh', 'GPS_AP_NEW', 'GPS_AP_OLD', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5'];
+          let gpsMatch = null;
+          for (const gpsField of gpsFields) {
+            const gpsText = String(row[gpsField] || row[gpsField.toLowerCase()] || '').trim();
+            gpsMatch = gpsText.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+            if (gpsMatch) break;
+          }
           const callHtml = phoneDigits ? `<a class="btn btn-sm btn-outline-success" href="tel:${phoneDigits}">📞 Gọi</a>` : '';
           const directionHtml = gpsMatch ? `<a class="btn btn-sm btn-outline-primary" href="https://www.google.com/maps/dir/?api=1&destination=${gpsMatch[1]},${gpsMatch[2]}" target="_blank" rel="noopener">🧭 Chỉ đường</a>` : '';
           const actionHtml = callHtml || directionHtml ? `<div class="d-flex gap-2 mt-2 flex-wrap">${callHtml}${directionHtml}</div>` : '';

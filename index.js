@@ -576,6 +576,17 @@ function getCustomerCoord(customer) {
   return null;
 }
 
+// Chỉ đường: GPS chính trước, sau đó vị trí ấp mới, rồi ấp cũ; GPS 1-5 chỉ là phương án cuối.
+function getDirectionsCoord(customer) {
+  const gpsFields = ['GPS_Chinh', 'GPS_AP_NEW', 'GPS_AP_OLD', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5'];
+  for (const field of gpsFields) {
+    const value = customer[field] || customer[field.toLowerCase()] || customer[field.replace(/_/g, '')] || '';
+    const coord = parseCoordinate(value);
+    if (coord) return coord;
+  }
+  return null;
+}
+
 function haversineKm(lat1, lng1, lat2, lng2) {
   const R = 6371;
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -1643,7 +1654,7 @@ function buildCallButton(customer, extraClass) {
 }
 
 function buildDirectionsButton(customer, extraClass) {
-  const coord = getCustomerCoord(customer || {});
+  const coord = getDirectionsCoord(customer || {});
   if (!coord) return '';
   const url = `https://www.google.com/maps/dir/?api=1&destination=${coord.lat},${coord.lng}`;
   return `<a href="${url}" target="_blank" rel="noopener" class="btn btn-sm btn-outline-primary ${extraClass || ''}" onclick="event.stopPropagation()">🧭 Chỉ đường</a>`;
@@ -2048,6 +2059,217 @@ function openCustomerHistory(rowIndex) {
   }
 }
 
+let customerApModalRowIndex = null;
+let customerApInitialNewGps = '';
+
+function readCustomerApField(customer, field) {
+  return String((customer && (customer[field] ?? customer[field.toLowerCase()])) ?? '').trim();
+}
+
+function isUsableGpsText(value) {
+  return /^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/.test(String(value || '').trim());
+}
+
+function setCustomerApMapLink(linkId, gpsValue) {
+  const link = document.getElementById(linkId);
+  if (!link) return;
+  const usable = isUsableGpsText(gpsValue);
+  link.href = usable ? 'https://www.google.com/maps?q=' + encodeURIComponent(String(gpsValue).trim()) : '#';
+  link.classList.toggle('disabled', !usable);
+}
+
+function updateCustomerApModalMapLinks() {
+  const oldInput = document.getElementById('customerApOldGps');
+  const newInput = document.getElementById('customerApNewGps');
+  setCustomerApMapLink('customerApOldMap', oldInput ? oldInput.value : '');
+  setCustomerApMapLink('customerApNewMap', newInput ? newInput.value : '');
+}
+
+function openCustomerApModal(rowIndex) {
+  const customer = findCustomerByRowIndex(rowIndex);
+  const modalEl = document.getElementById('customerApModal');
+  if (!customer || !modalEl) return;
+
+  customerApModalRowIndex = Number(rowIndex);
+  customerApInitialNewGps = readCustomerApField(customer, 'GPS_AP_NEW');
+
+  const name = customer.Ten_khach_hang || customer['Ten_khach_hang'] || 'Khách hàng';
+  const soHd = String(customer.so_hd || customer['so_hd'] || '').trim();
+  const header = document.getElementById('customerApHeader');
+  if (header) header.textContent = soHd ? `${name} — HĐ ${soHd}` : name;
+
+  const oldAddress = document.getElementById('customerApOldAddress');
+  const oldGps = document.getElementById('customerApOldGps');
+  const newAddress = document.getElementById('customerApNewAddress');
+  const newGps = document.getElementById('customerApNewGps');
+  if (oldAddress) oldAddress.value = readCustomerApField(customer, 'WARD_HO_KHAU_AP_OLD');
+  if (oldGps) oldGps.value = readCustomerApField(customer, 'GPS_AP_OLD');
+  if (newAddress) newAddress.value = readCustomerApField(customer, 'WARD_HO_KHAU_AP_NEW');
+  if (newGps) newGps.value = customerApInitialNewGps;
+
+  const newSaveBtn = document.getElementById('customerApNewSaveBtn');
+  if (newSaveBtn) {
+    newSaveBtn.disabled = false;
+    newSaveBtn.textContent = 'Lưu ấp mới (vị trí hiện tại)';
+  }
+
+  updateCustomerApModalMapLinks();
+  if (typeof bootstrap !== 'undefined' && bootstrap.Modal) {
+    bootstrap.Modal.getOrCreateInstance(modalEl).show();
+  }
+}
+
+function hideCustomerApModal() {
+  const modalEl = document.getElementById('customerApModal');
+  if (modalEl && typeof bootstrap !== 'undefined' && bootstrap.Modal) {
+    bootstrap.Modal.getOrCreateInstance(modalEl).hide();
+  }
+  customerApModalRowIndex = null;
+}
+
+function captureCustomerApGps(which) {
+  const input = document.getElementById(which === 'old' ? 'customerApOldGps' : 'customerApNewGps');
+  if (!input) return;
+  if (!navigator.geolocation) {
+    showToast('Trình duyệt không hỗ trợ định vị.', 'danger');
+    return;
+  }
+  navigator.geolocation.getCurrentPosition((position) => {
+    input.value = `${position.coords.latitude.toFixed(6)}, ${position.coords.longitude.toFixed(6)}`;
+    updateCustomerApModalMapLinks();
+    showToast('Đã lấy vị trí hiện tại.');
+  }, () => {
+    showToast('Không lấy được vị trí hiện tại.', 'danger');
+  }, { enableHighAccuracy: true });
+}
+
+function requestCurrentGpsValue() {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error('Trình duyệt không hỗ trợ định vị.'));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition((position) => {
+      resolve(`${position.coords.latitude.toFixed(6)}, ${position.coords.longitude.toFixed(6)}`);
+    }, () => {
+      reject(new Error('Không lấy được vị trí hiện tại. Vui lòng cấp quyền GPS.'));
+    }, { enableHighAccuracy: true });
+  });
+}
+
+function syncCustomerApTab(rowIndex, tabName, address, gps) {
+  const rawAddress = String(address || '').trim();
+  const gpsValue = String(gps || '').trim();
+  if (!rawAddress || !gpsValue) return;
+
+  const customer = findCustomerByRowIndex(rowIndex) || {};
+  const normalizedAddress = rawAddress.replace(/\s+[-–—]\s+/g, ', ');
+  const parsed = parseApAddressString(normalizedAddress, tabName);
+  const xa = parsed.xa || readCustomerApField(customer, 'WARD_HO_KHAU');
+  const tinh = parsed.tinh || readCustomerApField(customer, 'TINHTP') || 'Cần Thơ';
+  if (!parsed.ap || !xa) return;
+  if (tabName === 'ap_old' && !parsed.huyen) return;
+
+  const payload = {
+    tabName,
+    ap: parsed.ap,
+    xa,
+    huyen: tabName === 'ap_old' ? parsed.huyen : '',
+    tinh,
+    gps: gpsValue
+  };
+
+  window.F88_API.post('saveApLocationEntry', payload).then((result) => {
+    if (result && result.success === false) {
+      console.warn('Không đồng bộ được ấp lên tab ' + tabName + ':', result.message);
+    }
+  }).catch((error) => {
+    if (window.F88Offline && window.F88Offline.isNetworkError(error)) {
+      window.F88Offline.enqueue({ kind: 'apLocation', action: 'saveApLocationEntry', payload });
+    } else {
+      console.warn('Không đồng bộ được ấp lên tab ' + tabName, error);
+    }
+  });
+}
+
+async function saveCustomerApOld() {
+  const rowIndex = customerApModalRowIndex;
+  const addressInput = document.getElementById('customerApOldAddress');
+  const gpsInput = document.getElementById('customerApOldGps');
+  if (!rowIndex || !addressInput || !gpsInput) return;
+
+  const address = addressInput.value.trim();
+  const gps = gpsInput.value.trim();
+  if (!address) {
+    showToast('Vui lòng nhập địa chỉ ấp cũ.', 'danger');
+    return;
+  }
+  if (gps && !isUsableGpsText(gps)) {
+    showToast('GPS ấp cũ không hợp lệ, cần dạng "lat, lng".', 'danger');
+    return;
+  }
+
+  const patch = { WARD_HO_KHAU_AP_OLD: address, GPS_AP_OLD: gps };
+
+  const saved = await quickUpdateCustomerFields(rowIndex, patch);
+  if (!saved) return;
+
+  syncCustomerApTab(rowIndex, 'ap_old', address, gps);
+  hideCustomerApModal();
+  showToast('Đã lưu ấp cũ.', 'success');
+}
+
+async function saveCustomerApNew() {
+  const rowIndex = customerApModalRowIndex;
+  const addressInput = document.getElementById('customerApNewAddress');
+  const gpsInput = document.getElementById('customerApNewGps');
+  const saveBtn = document.getElementById('customerApNewSaveBtn');
+  if (!rowIndex || !addressInput || !gpsInput) return;
+
+  const address = addressInput.value.trim();
+  if (!address) {
+    showToast('Vui lòng nhập địa chỉ ấp mới.', 'danger');
+    return;
+  }
+
+  if (saveBtn) {
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Đang lấy vị trí...';
+  }
+
+  let gps = '';
+  try {
+    gps = await requestCurrentGpsValue();
+  } catch (error) {
+    const typed = gpsInput.value.trim();
+    if (typed && typed !== customerApInitialNewGps && isUsableGpsText(typed)) {
+      gps = typed;
+      showToast('Không lấy được GPS hiện tại, dùng GPS đã nhập.', 'warning');
+    } else {
+      showToast(error.message || 'Không lấy được vị trí hiện tại.', 'danger');
+      return;
+    }
+  } finally {
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Lưu ấp mới (vị trí hiện tại)';
+    }
+  }
+
+  gpsInput.value = gps;
+  updateCustomerApModalMapLinks();
+
+  const saved = await quickUpdateCustomerFields(rowIndex, {
+    WARD_HO_KHAU_AP_NEW: address,
+    GPS_AP_NEW: gps
+  });
+  if (!saved) return;
+
+  syncCustomerApTab(rowIndex, 'ap_new', address, gps);
+  hideCustomerApModal();
+  showToast('Đã lưu ấp mới theo vị trí hiện tại.', 'success');
+}
+
 function formatOverdueDays(value) {
   const raw = Number(value);
   if (!Number.isFinite(raw) || raw <= 0) return '0D';
@@ -2268,7 +2490,10 @@ function buildCustomerCardHtml(customer, index) {
     <div class="customer-card ${rowClass}" data-customer-row="${rowIndex}">
       <div class="d-flex justify-content-between align-items-start gap-2">
         <div class="flex-grow-1 min-w-0">
-          <div class="fw-bold text-primary mb-1" style="font-size: 15px; line-height: 1.3;">${escapeHtml(name)}</div>
+          <div class="d-flex align-items-center gap-2 mb-1">
+            <div class="fw-bold text-primary min-w-0 text-break" style="font-size: 15px; line-height: 1.3;">${escapeHtml(name)}</div>
+            <button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-auto flex-shrink-0" type="button" title="Cập nhật ấp cũ / ấp mới" onclick="openCustomerApModal(${rowIndex})">🏡 Ấp</button>
+          </div>
           <div class="d-flex align-items-center gap-2 flex-wrap mt-1">
             ${checkedToday ? '<span class="badge bg-success text-white border border-success">✓ hôm nay</span>' : ''}
             <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ${checkCount} lần</span>

@@ -196,13 +196,24 @@
     return dataTabRequest;
   }
 
+  function hasMissingReusableField(rows) {
+    return DATA_ONLY_FIELDS.some(function (field) {
+      return !rows.some(function (row) {
+        return !isBlankValue(pickField(row, field));
+      });
+    });
+  }
+
   async function enrichGetDataRows(result, monthKey) {
     var rows = result && Array.isArray(result.data) ? result.data : [];
     if (!rows.length) return;
-    var hasDataOnlyValues = rows.some(function (row) {
-      return DATA_ONLY_FIELDS.some(function (field) { return !isBlankValue(pickField(row, field)); });
-    });
-    if (hasDataOnlyValues) return;
+    var cachedDataRows = readDataTabCacheRows();
+    if (cachedDataRows.length) {
+      applySourceRows(rows, cachedDataRows);
+      applySourceRows(rows, readPreviousCachedMonthRows(monthKey));
+      return;
+    }
+    if (!hasMissingReusableField(rows)) return;
     var dataRows = await loadDataTabRows();
     applySourceRows(rows, dataRows);
     applySourceRows(rows, readPreviousCachedMonthRows(monthKey));

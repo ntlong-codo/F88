@@ -68,13 +68,18 @@
       while (queue.length) {
         var entry = queue[0];
         try {
+          var result;
           if (entry.kind === 'check') {
             if (entry.updatePayload) {
-              await window.F88_API.post('updateCustomer', entry.updatePayload);
+              result = await window.F88_API.post('updateCustomer', entry.updatePayload);
+              if (result && result.success === false) throw new Error(result.message || 'Server từ chối cập nhật.');
             }
-            await window.F88_API.post('recordCheckMonth', entry.checkPayload);
+            result = await window.F88_API.post('recordCheckMonth', entry.checkPayload);
           } else {
-            await window.F88_API.post(entry.action || 'updateCustomer', entry.payload);
+            result = await window.F88_API.post(entry.action || 'updateCustomer', entry.payload);
+          }
+          if (result && result.success === false) {
+            throw new Error(result.message || 'Server từ chối thay đổi.');
           }
         } catch (error) {
           if (isNetworkError(error)) {
@@ -82,6 +87,9 @@
             break;
           }
           console.error('Bỏ thay đổi lỗi khỏi hàng đợi:', entry, error);
+          if (typeof window.showToast === 'function') {
+            window.showToast('Một thay đổi lưu tạm bị từ chối và đã bỏ: ' + (error.message || 'không rõ lý do'), 'danger');
+          }
         }
         queue.shift();
         writeQueue(queue);
