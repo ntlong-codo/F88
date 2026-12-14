@@ -1,5 +1,5 @@
 (function () {
-  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbzSqBNJepEDGqcr2mRNTCLfMHxC5JMcZN9G4zCO-rC542oVfB_uz-YHru-uCwDDvW_s/exec';
+  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbyECFmoBIdn1TOdjVel48_58PmM186pd5fF9nLRBAbPfNjHg7XDZmVTU7tV_JajICpX/exec';
 
   function ensureAuthed() {
     if (window.F88Auth && !window.F88Auth.isAuthed()) {
@@ -17,7 +17,7 @@
 
   // Dùng để phát hiện tab tháng chưa được bù từ tab data (các cột này bị bỏ khỏi tab tháng).
   var DATA_ONLY_FIELDS = [
-    'Muc_do_kho', 'Ghi_chu', 'Nguoi_lien_he',
+    'Trang_thai_hd', 'Trang_thai_tim_nha', 'Muc_do_kho', 'Ghi_chu', 'Nguoi_lien_he',
     'GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5', 'Gps_Uu_Tien'
   ];
   var REUSABLE_FALLBACK_FIELDS = [
