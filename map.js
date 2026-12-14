@@ -1419,6 +1419,7 @@ function filterAndRenderMap() {
 
   const checkState = document.getElementById('mapCheckState')?.value || 'chua_check';
   const gpsType = document.getElementById('mapGpsType')?.value || 'all';
+  const doKhoFilter = document.getElementById('mapDoKho')?.value || '';
   const keyword = (document.getElementById('mapSearch')?.value || '').trim().toLowerCase();
   const paymentFilter = document.getElementById('mapThanhToan')?.value || '';
   const deadlineFilter = document.getElementById('mapDeadlineFilter')?.value || '';
@@ -1448,6 +1449,11 @@ function filterAndRenderMap() {
 
       const found = gpsKeys.some((key) => !!getObjectValueByAnyKey(customer, [key, key.toLowerCase(), key.replace(/_/g, ''), key.replace(/_/g, '').toLowerCase()]));
       if (!found) return false;
+    }
+
+    if (doKhoFilter) {
+      const doKhoValue = getObjectValueByAnyKey(customer, ['Muc_do_kho', 'muc_do_kho']);
+      if (String(doKhoValue).trim().toLowerCase() !== doKhoFilter.trim().toLowerCase()) return false;
     }
 
     if (paymentFilter) {
@@ -1829,6 +1835,8 @@ function resetMapFilters() {
   monthSelect.value = defaultMonth;
   document.getElementById('mapCheckState').value = 'chua_check';
   document.getElementById('mapGpsType').value = 'all';
+  const doKhoReset = document.getElementById('mapDoKho');
+  if (doKhoReset) doKhoReset.value = '';
   document.getElementById('mapThanhToan').value = '';
   document.getElementById('mapDeadlineFilter').value = '';
   document.getElementById('mapSearch').value = '';

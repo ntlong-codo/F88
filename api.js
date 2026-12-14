@@ -196,12 +196,14 @@
     return dataTabRequest;
   }
 
-  function hasMissingReusableField(rows) {
+  function rowHasMissingReusableField(row) {
     return DATA_ONLY_FIELDS.some(function (field) {
-      return !rows.some(function (row) {
-        return !isBlankValue(pickField(row, field));
-      });
+      return isBlankValue(pickField(row, field));
     });
+  }
+
+  function hasMissingReusableField(rows) {
+    return rows.some(rowHasMissingReusableField);
   }
 
   async function enrichGetDataRows(result, monthKey) {

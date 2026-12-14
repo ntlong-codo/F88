@@ -561,6 +561,17 @@
         </select>
       </div>
       <div class="mb-3">
+        <label class="form-label fw-bold small">Phân loại khách hàng:</label>
+        <select id="mapDoKho" class="form-select" onchange="filterAndRenderMap()">
+          <option value="">Tất cả</option>
+          <option value="Dễ làm việc">Dễ làm việc</option>
+          <option value="Trung lập">Trung lập</option>
+          <option value="Khó Tính">Khó Tính</option>
+          <option value="Không hợp tác">Không hợp tác</option>
+          <option value="Bạo lực">Bạo lực</option>
+        </select>
+      </div>
+      <div class="mb-3">
         <label class="form-label fw-bold small">Trạng Thái Thanh Toán:</label>
         <select id="mapThanhToan" class="form-select" onchange="filterAndRenderMap()">
           <option value="chua_thanh_toan" selected>Chưa thanh toán (Dưới 500k)</option>

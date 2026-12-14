@@ -1206,8 +1206,7 @@ function filterData() {
       }
 
       if (selectedGpsType && selectedGpsType !== 'all') {
-        const gpsValue = String(customer[selectedGpsType] || customer[selectedGpsType.toLowerCase()] || '').trim();
-        if (!gpsValue) return false;
+        if (!matchesGpsTypeFilter(customer, selectedGpsType)) return false;
       }
 
       if (selectedThanhToan) {
@@ -1218,9 +1217,9 @@ function filterData() {
         if (selectedThanhToan === 'da_thanh_toan_tren_500k' && !isPaid) return false;
       }
 
-      if (selectedTrangThaiHd && String(customer.Trang_thai_hd || customer['Trang_thai_hd'] || '').trim() !== selectedTrangThaiHd) return false;
-      if (selectedTimNha && String(customer.Trang_thai_tim_nha || customer['Trang_thai_tim_nha'] || '').trim() !== selectedTimNha) return false;
-      if (selectedDoKho && String(customer.Muc_do_kho || customer['Muc_do_kho'] || '').trim() !== selectedDoKho) return false;
+      if (selectedTrangThaiHd && !sameFilterText(customer.Trang_thai_hd || customer['Trang_thai_hd'], selectedTrangThaiHd)) return false;
+      if (selectedTimNha && !sameFilterText(customer.Trang_thai_tim_nha || customer['Trang_thai_tim_nha'], selectedTimNha)) return false;
+      if (selectedDoKho && !sameFilterText(customer.Muc_do_kho || customer['Muc_do_kho'], selectedDoKho)) return false;
       if (selectedDeadline && !matchesDeadlineFilter(customer, selectedDeadline)) return false;
 
       if (thuongTru) {
@@ -1255,8 +1254,7 @@ function filterData() {
       if (gpsFilterCheckState === 'DaCheck' && !isChecked) return false;
 
       if (gpsFilterType && gpsFilterType !== 'all') {
-        const gpsValue = String(customer[gpsFilterType] || customer[gpsFilterType.toLowerCase()] || '').trim();
-        if (!gpsValue) return false;
+        if (!matchesGpsTypeFilter(customer, gpsFilterType)) return false;
       }
 
       if (!hasAnyValidCustomerGps(customer)) return false;
@@ -1651,6 +1649,23 @@ function buildCallButton(customer, extraClass) {
   const phone = sanitizePhoneDigits(customer && (customer.sdt || customer['sdt'] || ''));
   if (!phone) return '';
   return `<a href="tel:${phone}" class="btn btn-sm btn-outline-success ${extraClass || ''}" onclick="event.stopPropagation()">📞 Gọi</a>`;
+}
+
+function hasGpsFieldValue(customer, field) {
+  const value = customer[field] || customer[field.toLowerCase()] || customer[field.replace(/_/g, '')] || '';
+  return String(value).trim() !== '';
+}
+
+function matchesGpsTypeFilter(customer, type) {
+  if (!type || type === 'all') return true;
+  if (type === 'GPS_CHECK_1_5') {
+    return ['GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5'].some((field) => hasGpsFieldValue(customer, field));
+  }
+  return hasGpsFieldValue(customer, type);
+}
+
+function sameFilterText(a, b) {
+  return String(a == null ? '' : a).trim().toLowerCase() === String(b == null ? '' : b).trim().toLowerCase();
 }
 
 function buildDirectionsButton(customer, extraClass) {
