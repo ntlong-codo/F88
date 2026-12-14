@@ -1,5 +1,5 @@
 (function () {
-  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbxdFUYfmQMyOAZhE3tFMX__PUg1__lbo581UbUZKJiM58Z2sTOo9Bkpo9h7YMQ20Zz0/exec';
+  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbzeAGCawailt5i0B2cjbCUCdr7gopuRz5l7mHOnMFMNC76JKp4egMNcH7fgQxmLhMWh/exec';
 
   function ensureAuthed() {
     if (window.F88Auth && !window.F88Auth.isAuthed()) {
