@@ -1,5 +1,5 @@
 (function () {
-  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbzeAGCawailt5i0B2cjbCUCdr7gopuRz5l7mHOnMFMNC76JKp4egMNcH7fgQxmLhMWh/exec';
+  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbxEHop_dqul9_v-bfI2xMVoGi9_hFBbSFkvVQW4gqibcuDvn__EWoIlnAUgaS7ypwEJ/exec';
 
   function ensureAuthed() {
     if (window.F88Auth && !window.F88Auth.isAuthed()) {
@@ -78,6 +78,22 @@
     return '';
   }
 
+  function findNameValue(row) {
+    if (!row) return '';
+    var keys = Object.keys(row);
+    for (var i = 0; i < keys.length; i += 1) {
+      var norm = normalizeKeyName(keys[i]);
+      if (norm === 'tenkhachhang') {
+        if (!isBlankValue(row[keys[i]])) return row[keys[i]];
+      }
+    }
+    return '';
+  }
+
+  function normalizeCustomerName(value) {
+    return String(value == null ? '' : value).trim().toLowerCase().replace(/\s+/g, ' ');
+  }
+
   function normalizeContract(value) {
     return String(value == null ? '' : value).toUpperCase().replace(/[^A-Z0-9]/g, '');
   }
@@ -89,13 +105,23 @@
   function buildSourceIndexes(sourceRows) {
     var byContract = new Map();
     var byPhone = new Map();
+    var nameBuckets = {};
     (sourceRows || []).forEach(function (row) {
       var contract = normalizeContract(findContractValue(row));
       if (contract && !byContract.has(contract)) byContract.set(contract, row);
       var phone = phoneDigits(findPhoneValue(row));
       if (phone.length >= 9 && !byPhone.has(phone)) byPhone.set(phone, row);
+      var name = normalizeCustomerName(findNameValue(row));
+      if (name) {
+        if (!nameBuckets[name]) nameBuckets[name] = [];
+        nameBuckets[name].push(row);
+      }
     });
-    return { byContract: byContract, byPhone: byPhone };
+    var byName = new Map();
+    Object.keys(nameBuckets).forEach(function (name) {
+      if (nameBuckets[name].length === 1) byName.set(name, nameBuckets[name][0]);
+    });
+    return { byContract: byContract, byPhone: byPhone, byName: byName };
   }
 
   function applySourceRows(rows, sourceRows) {
@@ -104,8 +130,10 @@
     rows.forEach(function (row) {
       var contract = normalizeContract(findContractValue(row));
       var phone = phoneDigits(findPhoneValue(row));
+      var name = normalizeCustomerName(findNameValue(row));
       var source = (contract && indexes.byContract.get(contract)) ||
-        (phone.length >= 9 && indexes.byPhone.get(phone)) || null;
+        (phone.length >= 9 && indexes.byPhone.get(phone)) ||
+        (name && indexes.byName.get(name)) || null;
       if (!source) return;
       REUSABLE_FALLBACK_FIELDS.forEach(function (field) {
         if (!isBlankValue(pickField(row, field))) return;
@@ -296,6 +324,7 @@
 
     async post(action, payload) {
       ensureAuthed();
+      let json;
       try {
         const response = await fetch(this.baseUrl, {
           method: 'POST',
@@ -318,13 +347,31 @@
           clearDataTabCache();
         }
 
-        return response.json();
+        json = await response.json();
       } catch (error) {
         if (typeof window.updateSyncStatusUi === 'function') {
           window.updateSyncStatusUi(false, 'Mất kết nối khi lưu vào sheet.');
         }
         throw error;
       }
+
+      if (json && json.success === false) {
+        const message = json.message || 'Máy chủ từ chối lưu dữ liệu.';
+        if (typeof window.updateSyncStatusUi === 'function') {
+          window.updateSyncStatusUi(false, message);
+        }
+        throw new Error(message);
+      }
+
+      if (action === 'updateCustomer' && json && typeof json.dataSynced !== 'boolean') {
+        const message = 'Máy chủ đang chạy bản Apps Script cũ. Hãy triển khai lại AppScript_F88.gs rồi thử lại.';
+        if (typeof window.updateSyncStatusUi === 'function') {
+          window.updateSyncStatusUi(false, message);
+        }
+        throw new Error(message);
+      }
+
+      return json;
     }
   };
 })();
