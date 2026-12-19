@@ -483,6 +483,10 @@
             <span class="map-action-label">📅 Kế hoạch ngày</span>
             <span class="d-inline d-sm-none">📅</span>
           </button>
+          <button id="mapPriorityActionBtn" class="btn btn-outline-primary btn-sm fw-bold" type="button" onclick="toggleMapPriorityFilter()" title="Lọc ưu tiên khách đã phân loại">
+            <span class="map-action-label">⭐ Ưu tiên</span>
+            <span class="d-inline d-sm-none">⭐</span>
+          </button>
           <button class="btn btn-outline-secondary btn-sm fw-bold" type="button" data-bs-toggle="offcanvas" data-bs-target="#mapFilterDrawer" title="Bộ lọc">
             <span class="map-action-label">⚙️ Bộ lọc</span>
             <span class="d-inline d-sm-none">⚙️</span>
@@ -550,6 +554,7 @@
         </select>
       </div>
       <input class="d-none" type="checkbox" id="mapKehoachFilterToggle" onchange="toggleMapDailyPlanFilter()" />
+      <input class="d-none" type="checkbox" id="mapPriorityFilterToggle" onchange="toggleMapPriorityFilter()" />
       <div class="mb-3">
         <label class="form-label fw-bold small">📍 Loại GPS:</label>
         <select id="mapGpsType" class="form-select fw-bold text-primary" onchange="filterAndRenderMap()">

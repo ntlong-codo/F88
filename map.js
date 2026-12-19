@@ -9,7 +9,8 @@ window.mapState = {
   markerRegistry: {},
   sidebarVisible: true,
   focusedCustomerRow: null,
-  mapVisibleCount: 20
+  mapVisibleCount: 20,
+  priorityRanks: {}
 };
 
 function toggleMapSidebar(forceVisible) {
@@ -1093,12 +1094,16 @@ function getCustomerMarkerColor(customer) {
 
 function getCustomerMarkerIcon(customer, label) {
   const baseColor = isPlannedTodayPending(customer) ? '#fd8b13' : getCustomerMarkerColor(customer);
-  const letter = String(label || 'A').toUpperCase().slice(0, 1);
+  const priorityRank = getMapPriorityRank(customer);
+  const markerText = priorityRank
+    ? String(priorityRank)
+    : String(label || 'A').toUpperCase().slice(0, 1);
+  const size = markerText.length > 2 ? 26 : 22;
   return L.divIcon({
     className: 'gps-marker-num',
-    html: `<span style="background:${baseColor}; color: white; display:inline-flex; width:22px; height:22px; border-radius:50%; align-items:center; justify-content:center; border:2px solid rgba(255,255,255,0.9); box-shadow:0 4px 12px rgba(0,0,0,0.25); font-weight:700; font-size:10px;">${letter}</span>`,
-    iconSize: [22, 22],
-    iconAnchor: [11, 11]
+    html: `<span style="background:${baseColor}; color: white; display:inline-flex; width:${size}px; height:${size}px; border-radius:50%; align-items:center; justify-content:center; border:2px solid rgba(255,255,255,0.9); box-shadow:0 4px 12px rgba(0,0,0,0.25); font-weight:700; font-size:${markerText.length > 2 ? 9 : 10}px;">${markerText}</span>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2]
   });
 }
 
@@ -1145,11 +1150,13 @@ function buildCustomerPopupHtml(customer) {
     apNew ? `<div class="mb-1"><strong>Ấp New:</strong> ${escapeHtml(apNew)}</div>` : '',
     apOld ? `<div class="mb-1"><strong>Ấp Old:</strong> ${escapeHtml(apOld)}</div>` : ''
   ].filter(Boolean).join('');
+  const priorityRank = getMapPriorityRank(customer);
+  const priorityRankHtml = priorityRank ? `<span class="badge bg-primary me-1">#${priorityRank}</span>` : '';
 
   return `
     <div style="min-width:230px; max-width:280px; position:relative; padding-top:4px; font-size:12px;">
       <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px; margin-bottom:6px;">
-        <div class="fw-bold text-primary" style="font-size:14px; line-height:1.3; flex:1; min-width:0;">${escapeHtml(name)}</div>
+        <div class="fw-bold text-primary" style="font-size:14px; line-height:1.3; flex:1; min-width:0;">${priorityRankHtml}${escapeHtml(name)}</div>
         <div style="font-size:11px; color:#0d6efd; white-space:nowrap;">📍 ${escapeHtml(distance)}</div>
       </div>
 
@@ -1207,11 +1214,13 @@ function buildMapGroupPopupHtml(items) {
       ? `${entry.distanceKm.toFixed(1)} km`
       : getCustomerDistanceText(customer);
     const noteHtml = note ? `<div class="small text-muted">Ghi chú: ${escapeHtml(note)}</div>` : '';
+    const priorityRank = getMapPriorityRank(customer);
+    const priorityRankHtml = priorityRank ? `<span class="badge bg-primary me-1">#${priorityRank}</span>` : '';
 
     return `
       <div style="padding:8px 0; border-top:1px solid #e9ecef;">
         <div style="display:flex; align-items:flex-start; justify-content:space-between; gap:8px;">
-          <div class="fw-bold text-primary" style="font-size:13px; line-height:1.3; min-width:0;">${escapeHtml(name)}</div>
+          <div class="fw-bold text-primary" style="font-size:13px; line-height:1.3; min-width:0;">${priorityRankHtml}${escapeHtml(name)}</div>
           <div style="font-size:11px; color:#0d6efd; white-space:nowrap;">📍 ${escapeHtml(distanceText)}</div>
         </div>
         <div class="small text-muted">HĐ: ${escapeHtml(soHd)}</div>
@@ -1400,6 +1409,88 @@ function toggleMapDailyPlanFilter(forceState) {
   showToast(nextState ? 'Đã bật lọc kế hoạch ngày hôm nay.' : 'Đã tắt lọc kế hoạch ngày.', 'info');
 }
 
+function getMapPriorityCategoryValue(rawValue, mapping, fallback = 0) {
+  if (!rawValue) return fallback;
+  return mapping[String(rawValue).trim()] ?? fallback;
+}
+
+function getMapCustomerPriorityScore(customer) {
+  const timNha = String(getObjectValueByAnyKey(customer, ['Trang_thai_tim_nha', 'trang_thai_tim_nha']) || '').trim();
+  const hd = String(getObjectValueByAnyKey(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
+  const doKho = String(getObjectValueByAnyKey(customer, ['Muc_do_kho', 'muc_do_kho']) || '').trim();
+
+  const timNhaScore = getMapPriorityCategoryValue(timNha, {
+    'Chưa tìm': 0,
+    'Bỏ địa phương': 1,
+    'Đã tới Ấp': 2,
+    'Có người biết': 3,
+    'Gặp người thân': 4,
+    'Gặp khách hàng': 5
+  }, 0);
+
+  const hdScore = getMapPriorityCategoryValue(hd, {
+    'Ăn Giựt': 0,
+    'Mất khả năng TT': 1,
+    'Đang kẹt tiền': 2,
+    'Có khả năng': 3,
+    'Hẹn Thanh Toán': 4,
+    'Nhiều khả năng(Hẹn)': 5
+  }, 0);
+
+  const doKhoScore = getMapPriorityCategoryValue(doKho, {
+    'Bạo lực': 0,
+    'Không hợp tác': 1,
+    'Khó Tính': 2,
+    'Trung lập': 3,
+    'Dễ làm việc': 4
+  }, 0);
+
+  return timNhaScore * 3 + hdScore * 3 + doKhoScore * 2;
+}
+
+function hasMapPriorityClassification(customer) {
+  const timNha = String(getObjectValueByAnyKey(customer, ['Trang_thai_tim_nha', 'trang_thai_tim_nha']) || '').trim();
+  const hd = String(getObjectValueByAnyKey(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
+  const doKho = String(getObjectValueByAnyKey(customer, ['Muc_do_kho', 'muc_do_kho']) || '').trim();
+
+  return [timNha, hd, doKho].some((value) => value && value !== 'Chưa tìm' && value !== 'Chưa biết');
+}
+
+function getMapPriorityRank(customer) {
+  const rowIndex = customer && (customer.rowIndex || customer['rowIndex']);
+  if (rowIndex === undefined || rowIndex === null) return 0;
+  return Number((window.mapState.priorityRanks || {})[String(rowIndex)] || 0);
+}
+
+function syncMapPriorityButtonState() {
+  const checkbox = document.getElementById('mapPriorityFilterToggle');
+  const button = document.getElementById('mapPriorityActionBtn');
+  const enabled = !!(checkbox && checkbox.checked);
+
+  if (button) {
+    button.classList.toggle('btn-primary', enabled);
+    button.classList.toggle('btn-outline-primary', !enabled);
+    button.setAttribute('aria-pressed', String(enabled));
+    button.title = enabled ? 'Bỏ lọc ưu tiên khách đã phân loại' : 'Lọc ưu tiên khách đã phân loại';
+    const label = button.querySelector('.map-action-label');
+    if (label) {
+      label.textContent = enabled ? '⭐ Ưu tiên: BẬT' : '⭐ Ưu tiên';
+    }
+  }
+}
+
+function toggleMapPriorityFilter(forceState) {
+  const checkbox = document.getElementById('mapPriorityFilterToggle');
+  if (!checkbox) return;
+
+  const nextState = typeof forceState === 'boolean' ? forceState : !checkbox.checked;
+  checkbox.checked = nextState;
+  syncMapPriorityButtonState();
+  window.mapState.mapVisibleCount = 20;
+  filterAndRenderMap();
+  showToast(nextState ? 'Đã bật lọc ưu tiên khách đã phân loại.' : 'Đã tắt lọc ưu tiên.', 'info');
+}
+
 function hasOpenMapCustomerFocusForBackgroundSync() {
   return Number.isFinite(window.mapState?.focusedCustomerRow) && Number(window.mapState.focusedCustomerRow) > 0;
 }
@@ -1424,6 +1515,7 @@ function filterAndRenderMap() {
   const paymentFilter = document.getElementById('mapThanhToan')?.value || '';
   const deadlineFilter = document.getElementById('mapDeadlineFilter')?.value || '';
   const dailyPlanOnly = !!document.getElementById('mapKehoachFilterToggle')?.checked;
+  const priorityOnly = !!document.getElementById('mapPriorityFilterToggle')?.checked;
 
   const filtered = window.mapState.allData.filter((customer) => {
     const checkValue = String(getObjectValueByAnyKey(customer, ['Check_GPS', 'check_gps']) || '').trim();
@@ -1434,6 +1526,7 @@ function filterAndRenderMap() {
     if (!gpsCoord) return false;
 
     if (dailyPlanOnly && !isPlannedTodayPending(customer)) return false;
+    if (priorityOnly && !hasMapPriorityClassification(customer)) return false;
 
     if (checkState === 'chua_check') {
       if (checkValue !== '' || aoValue !== '') return false;
@@ -1483,7 +1576,20 @@ function filterAndRenderMap() {
     return true;
   });
 
-  window.mapState.filteredData = sortCustomersByDistance(filtered);
+  let sortedFiltered = sortCustomersByDistance(filtered);
+  if (priorityOnly) {
+    sortedFiltered = [...sortedFiltered].sort((a, b) => getMapCustomerPriorityScore(b) - getMapCustomerPriorityScore(a));
+  }
+  window.mapState.filteredData = sortedFiltered;
+  window.mapState.priorityRanks = {};
+  if (priorityOnly) {
+    sortedFiltered.forEach((customer, index) => {
+      const rowIndex = customer.rowIndex || customer['rowIndex'];
+      if (rowIndex !== undefined && rowIndex !== null) {
+        window.mapState.priorityRanks[String(rowIndex)] = index + 1;
+      }
+    });
+  }
   const visibleCount = Math.max(20, Number(window.mapState.mapVisibleCount || 20));
   const visibleData = window.mapState.filteredData.slice(0, Math.min(visibleCount, window.mapState.filteredData.length));
   window.mapState.mapVisibleCount = visibleData.length;
@@ -1581,11 +1687,12 @@ function renderMapList(data) {
     const focused = Number(window.mapState.focusedCustomerRow) === Number(rowIndex);
     const focusButtonLabel = focused ? 'Hiện tất cả' : 'Chỉ khách này';
     const focusButtonAction = focused ? `setCustomerFocus(${rowIndex}, false)` : `setCustomerFocus(${rowIndex}, true)`;
+    const priorityRank = getMapPriorityRank(customer);
     return `
       <div class="customer-item-card" data-index="${index}" data-status="${tone.key}">
         <div class="customer-summary-row" onclick="toggleMapCustomerDetails('${detailId}')">
           <div class="customer-summary-main">
-            <p class="customer-name">${escapeHtml(name)}</p>
+            <p class="customer-name">${priorityRank ? `<span class="badge bg-primary me-1" title="Thứ tự ưu tiên">#${priorityRank}</span>` : ''}${escapeHtml(name)}</p>
             <div class="customer-phone">${escapeHtml(ap)} • ${escapeHtml(xa)}</div>
           </div>
           <div class="customer-summary-side">
@@ -1843,6 +1950,11 @@ function resetMapFilters() {
   const dailyToggle = document.getElementById('mapKehoachFilterToggle');
   if (dailyToggle) dailyToggle.checked = false;
   syncMapDailyPlanButtonState();
+  const priorityToggle = document.getElementById('mapPriorityFilterToggle');
+  if (priorityToggle) priorityToggle.checked = false;
+  syncMapPriorityButtonState();
+  window.mapState.priorityRanks = {};
+  window.mapState.mapVisibleCount = 20;
   loadMapDataAndRender();
   showToast('Đã đặt lại bộ lọc bản đồ.', 'secondary');
 }
@@ -1870,6 +1982,7 @@ window.loadMapDataAndRender = loadMapDataAndRender;
 window.filterAndRenderMap = filterAndRenderMap;
 window.setMapCustomerPlanToday = setMapCustomerPlanToday;
 window.toggleMapDailyPlanFilter = toggleMapDailyPlanFilter;
+window.toggleMapPriorityFilter = toggleMapPriorityFilter;
 window.locateMyPosition = locateMyPosition;
 window.toggleMapSidebar = toggleMapSidebar;
 window.toggleAllCustomerFocus = toggleAllCustomerFocus;
