@@ -1486,6 +1486,12 @@ function toggleMapPriorityFilter(forceState) {
   const nextState = typeof forceState === 'boolean' ? forceState : !checkbox.checked;
   checkbox.checked = nextState;
   syncMapPriorityButtonState();
+  if (nextState) {
+    const checkState = document.getElementById('mapCheckState');
+    if (checkState && checkState.value === 'chua_check') {
+      checkState.value = 'tat_ca';
+    }
+  }
   window.mapState.mapVisibleCount = 20;
   filterAndRenderMap();
   showToast(nextState ? 'Đã bật lọc ưu tiên khách đã phân loại.' : 'Đã tắt lọc ưu tiên.', 'info');
@@ -1523,7 +1529,7 @@ function filterAndRenderMap() {
     const gpsCandidate = getPreferredGpsValue(customer);
     const gpsCoord = parseGpsCoord(gpsCandidate);
 
-    if (!gpsCoord) return false;
+    if (!gpsCoord && !priorityOnly) return false;
 
     if (dailyPlanOnly && !isPlannedTodayPending(customer)) return false;
     if (priorityOnly && !hasMapPriorityClassification(customer)) return false;
