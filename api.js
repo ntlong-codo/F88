@@ -18,14 +18,34 @@
   // Dùng để phát hiện tab tháng chưa được bù từ tab data (các cột này bị bỏ khỏi tab tháng).
   var DATA_ONLY_FIELDS = [
     'Trang_thai_hd', 'Trang_thai_tim_nha', 'Muc_do_kho', 'Ghi_chu', 'Nguoi_lien_he',
-    'GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5', 'Gps_Uu_Tien'
+    'GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5', 'Gps_Uu_Tien',
+    'Du_no_goc', 'Ngay_qua_han', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE',
+    'Note_case', 'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham',
+    'PROVINCE_TAM_TRU', 'REGION_TAM_TRU'
   ];
   var REUSABLE_FALLBACK_FIELDS = [
     'Ten_khach_hang', 'sdt', 'Trang_thai_hd', 'Trang_thai_tim_nha', 'Muc_do_kho', 'Ghi_chu', 'Nguoi_lien_he',
     'WARD_HO_KHAU', 'WARD_TAM_TRU', 'SHOPNAME',
     'GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5',
-    'WARD_HO_KHAU_AP_NEW', 'WARD_HO_KHAU_AP_OLD', 'GPS_AP_NEW', 'GPS_AP_OLD', 'Gps_Uu_Tien', 'dalienhe_phone'
+    'WARD_HO_KHAU_AP_NEW', 'WARD_HO_KHAU_AP_OLD', 'GPS_AP_NEW', 'GPS_AP_OLD', 'Gps_Uu_Tien', 'dalienhe_phone',
+    'Du_no_goc', 'Ngay_qua_han', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE',
+    'Note_case', 'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham',
+    'PROVINCE_TAM_TRU', 'REGION_TAM_TRU'
   ];
+  var FALLBACK_FIELD_ALIASES = {
+    dunogoc: ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc', 'Du no goc'],
+    ngayquahan: ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han'],
+    cifcode: ['CIF_CODE', 'CIF', 'Ma_CIF', 'Mã CIF'],
+    totalrecovery: ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan', 'Tổng tiền đã thanh toán'],
+    lastdate: ['LAST_DATE', 'Ngay_thanh_toan_cuoi', 'Ngày thanh toán cuối'],
+    notecase: ['Note_case', 'Note case', 'Ghi_chu_case'],
+    bucketgoc: ['Bucket_goc', 'Bucket_phan_bo', 'Bucket'],
+    buckethientai: ['Bucket_hien_tai', 'Bucket_phan_bo (2)'],
+    nguon: ['Nguon', 'Nguồn'],
+    sanpham: ['san_pham', 'Sản phẩm'],
+    provincetamtru: ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru'],
+    regiontamtru: ['REGION_TAM_TRU', 'Vung_Tam_Tru']
+  };
   var DATA_TAB_CACHE_KEY = 'f88_data_tab_cache_v1';
   var DATA_TAB_TTL_MS = 15 * 60 * 1000;
   var dataTabRequest = null;
@@ -124,6 +144,25 @@
     return { byContract: byContract, byPhone: byPhone, byName: byName };
   }
 
+  function pickFieldWithAliases(row, field) {
+    var value = pickField(row, field);
+    if (!isBlankValue(value)) return value;
+    var aliases = FALLBACK_FIELD_ALIASES[normalizeKeyName(field)] || [];
+    for (var i = 0; i < aliases.length; i += 1) {
+      var aliasValue = pickField(row, aliases[i]);
+      if (!isBlankValue(aliasValue)) return aliasValue;
+    }
+    return value;
+  }
+
+  function applyDebtFieldAliases(row) {
+    if (!row) return;
+    ['Du_no_goc', 'Ngay_qua_han', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE', 'Note_case', 'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham', 'PROVINCE_TAM_TRU', 'REGION_TAM_TRU'].forEach(function (field) {
+      var value = pickFieldWithAliases(row, field);
+      if (!isBlankValue(value) && isBlankValue(pickField(row, field))) row[field] = value;
+    });
+  }
+
   function applySourceRows(rows, sourceRows) {
     if (!rows || !rows.length || !sourceRows || !sourceRows.length) return;
     var indexes = buildSourceIndexes(sourceRows);
@@ -136,8 +175,8 @@
         (name && indexes.byName.get(name)) || null;
       if (!source) return;
       REUSABLE_FALLBACK_FIELDS.forEach(function (field) {
-        if (!isBlankValue(pickField(row, field))) return;
-        var value = pickField(source, field);
+        if (!isBlankValue(pickFieldWithAliases(row, field))) return;
+        var value = pickFieldWithAliases(source, field);
         if (!isBlankValue(value)) row[field] = value;
       });
     });
@@ -237,6 +276,7 @@
   async function enrichGetDataRows(result, monthKey) {
     var rows = result && Array.isArray(result.data) ? result.data : [];
     if (!rows.length) return;
+    rows.forEach(applyDebtFieldAliases);
     var cachedDataRows = readDataTabCacheRows();
     if (cachedDataRows.length) {
       applySourceRows(rows, cachedDataRows);

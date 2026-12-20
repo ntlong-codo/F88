@@ -10,6 +10,8 @@ window.appState = {
   hideSettledEnabled: false,
   hygieneFilter: '',
   priorityFilterEnabled: false,
+  targetFilterEnabled: false,
+  monthlyTotals: {},
   deadlineFilter: '',
   apFilterType: 'mixed',
   expandedApGroupKey: null,
@@ -347,6 +349,8 @@ async function triggerManualSync() {
   setSyncButtonState('running', 'Đang đồng bộ dữ liệu...');
   try {
     await syncSheetAndCacheWithoutUiReload();
+    filterData();
+    loadMonthlyTotals();
     showToast('Đồng bộ dữ liệu thành công.', 'success');
   } catch (error) {
     showToast('Đồng bộ thất bại. Dữ liệu cache vẫn đang hoạt động.', 'warning');
@@ -682,6 +686,7 @@ function updateFilterCount() {
   const filterDeadlineEl = document.getElementById('filterDeadline');
   if (filterDeadlineEl && filterDeadlineEl.value) count += 1;
   if (window.appState.priorityFilterEnabled) count += 1;
+  if (window.appState.targetFilterEnabled) count += 1;
   const filterThuongTruEl = document.getElementById('filterThuongTru');
   if (filterThuongTruEl && filterThuongTruEl.value.trim()) count += 1;
   const filterProvinceTypeEl = document.getElementById('filterProvinceType');
@@ -695,6 +700,7 @@ function updateFilterCount() {
 async function initApp() {
   try {
     refreshMonthOptions({ preserveCurrent: true }).catch(() => {});
+    loadMonthlyTotals();
 
     const initialSelectedMonth = normalizeMonthKey(window.appState.selectedMonth || '');
     const cachedData = readLatestCachedRowsForSelection();
@@ -1162,6 +1168,8 @@ function filterData() {
   const isRegularFilterActive = !window.appState.gpsFilterEnabled;
   const isGpsFilterActive = window.appState.gpsFilterEnabled && !window.appState.apFilterEnabled;
   const monthRows = getRowsForSelectedMonth();
+  const targetStats = window.appState.targetFilterEnabled ? computeTargetStats(monthRows) : null;
+  const targetPhase = window.appState.targetFilterEnabled ? getCoveragePhaseInfo(window.appState.selectedMonth || '') : null;
   let hygieneDuplicateKeys = null;
   if (window.appState.hygieneFilter === 'duplicate_gps') {
     hygieneDuplicateKeys = getDuplicateGpsKeys(monthRows);
@@ -1190,6 +1198,18 @@ function filterData() {
     if (window.appState.dailyPlanFilterEnabled && !isPlannedTodayPending(customer)) return false;
 
     if (window.appState.priorityFilterEnabled && !hasPriorityClassification(customer)) return false;
+
+    if (window.appState.targetFilterEnabled && targetStats) {
+      const monthlyCount = getCustomerMonthlyCheckCount(customer);
+      if (targetPhase && targetPhase.beforeDeadline && targetStats.coverageNeeded > 0) {
+        // Trước ngày 20: ưu tiên độ phủ (chỉ khách chưa check lần nào).
+        if (monthlyCount !== 0) return false;
+      } else {
+        const needsForCoverage = targetStats.coverageNeeded > 0 && monthlyCount === 0;
+        const needsForSpin = targetStats.spinNeeded > 0 && monthlyCount < 2;
+        if (!needsForCoverage && !needsForSpin) return false;
+      }
+    }
 
     if (isRegularFilterActive) {
       if (selectedCheck) {
@@ -1304,6 +1324,10 @@ function filterData() {
     filtered = sortRowsByDistance(filtered);
   }
 
+  if (window.appState.targetFilterEnabled && window.appState.currentLocation) {
+    filtered = sortRowsByDistance(filtered);
+  }
+
   window.appState.filteredData = filtered;
   renderCards(filtered);
   updateStats(filtered);
@@ -1333,6 +1357,8 @@ function updateStats(data) {
 
   const todayCheck = sourceData.filter((customer) => hasCheckedToday(customer)).length;
 
+  updateTargetDashboard(sourceData);
+
   const totalCustEl = document.getElementById('statTotalCust');
   const uncheckedEl = document.getElementById('statUnchecked');
   const todayCheckEl = document.getElementById('statTodayCheck');
@@ -1350,6 +1376,458 @@ function updateStats(data) {
     periodBadgeEl.textContent = monthKey ? 'Kỳ: ' + formatMonthLabel(monthKey) : 'Chưa chọn kỳ';
     periodBadgeEl.classList.toggle('bg-danger', !monthKey);
     periodBadgeEl.classList.toggle('bg-primary', !!monthKey);
+  }
+}
+
+function getCustomerMonthlyCheckCount(customer) {
+  if (!customer) return 0;
+  const raw = customer.So_lan_check ?? customer['So_lan_check'] ?? customer.solancheck ?? customer['solancheck'] ?? 0;
+  let count = Math.max(0, Math.floor(Number(raw) || 0));
+  if (count === 0) {
+    const gps = String(customer.Check_GPS || customer['Check_GPS'] || '').trim();
+    const ao = String(customer.Check_Ao || customer['Check_Ao'] || '').trim();
+    if (gps || ao) count = 1;
+  }
+  return count;
+}
+
+function computeTargetStats(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const totalCustomers = list.length;
+  let checkedCustomers = 0;
+  let totalChecks = 0;
+  list.forEach((customer) => {
+    const count = getCustomerMonthlyCheckCount(customer);
+    if (count > 0) checkedCustomers += 1;
+    totalChecks += count;
+  });
+  const coverageTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 0.95) : 0;
+  const spinTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 1.5) : 0;
+  const coverageProgressPercent = coverageTarget > 0 ? Math.min(100, (checkedCustomers / coverageTarget) * 100) : 0;
+  const spinProgressPercent = spinTarget > 0 ? Math.min(100, (totalChecks / spinTarget) * 100) : 0;
+  return {
+    totalCustomers,
+    checkedCustomers,
+    totalChecks,
+    coverageTarget,
+    coverageNeeded: Math.max(0, coverageTarget - checkedCustomers),
+    coveragePercent: totalCustomers > 0 ? (checkedCustomers / totalCustomers) * 100 : 0,
+    coverageProgressPercent,
+    spinTarget,
+    spinNeeded: Math.max(0, spinTarget - totalChecks),
+    spinPercent: spinTarget > 0 ? (totalChecks / spinTarget) * 100 : 0,
+    spinProgressPercent,
+    totalPercent: coverageProgressPercent * 0.5 + spinProgressPercent * 0.5
+  };
+}
+
+function getDaysRemainingInMonth(monthKey) {
+  const normalized = normalizeMonthKey(monthKey || '');
+  const match = normalized.match(/^(\d{2})(\d{4})$/);
+  if (!match) return null;
+  const month = Number(match[1]);
+  const year = Number(match[2]);
+  if (!month || month < 1 || month > 12) return null;
+  const today = dateOnly(new Date());
+  const monthStart = new Date(year, month - 1, 1);
+  const monthEnd = new Date(year, month, 0);
+  if (today > monthEnd) return 0;
+  const startDay = today < monthStart ? monthStart : today;
+  return Math.round((dateOnly(monthEnd) - dateOnly(startDay)) / 86400000) + 1;
+}
+
+function formatPerDayAverage(value) {
+  if (!Number.isFinite(value) || value <= 0) return '0';
+  if (value >= 10) return String(Math.ceil(value));
+  return String(Math.ceil(value * 10) / 10);
+}
+
+var COVERAGE_PRIORITY_DEADLINE_DAY = 20;
+
+function getCoveragePhaseInfo(monthKey) {
+  const normalized = normalizeMonthKey(monthKey || '');
+  const match = normalized.match(/^(\d{2})(\d{4})$/);
+  if (!match) {
+    return { beforeDeadline: false, deadlineDaysLeft: 0, deadlineLabel: '', phaseText: '' };
+  }
+  const month = Number(match[1]);
+  const year = Number(match[2]);
+  if (!month || month < 1 || month > 12) {
+    return { beforeDeadline: false, deadlineDaysLeft: 0, deadlineLabel: '', phaseText: '' };
+  }
+  const today = dateOnly(new Date());
+  const monthStart = new Date(year, month - 1, 1);
+  const monthEnd = new Date(year, month, 0);
+  const deadlineLabel = String(COVERAGE_PRIORITY_DEADLINE_DAY).padStart(2, '0') + '/' + String(month).padStart(2, '0');
+  if (today > monthEnd) {
+    return { beforeDeadline: false, deadlineDaysLeft: 0, deadlineLabel, phaseText: 'Đã qua tháng' };
+  }
+  if (today < monthStart) {
+    return {
+      beforeDeadline: true,
+      deadlineDaysLeft: COVERAGE_PRIORITY_DEADLINE_DAY,
+      deadlineLabel,
+      phaseText: 'Ưu tiên độ phủ trước ngày ' + deadlineLabel
+    };
+  }
+  const day = today.getDate();
+  if (day < COVERAGE_PRIORITY_DEADLINE_DAY) {
+    const deadlineDate = new Date(year, month - 1, COVERAGE_PRIORITY_DEADLINE_DAY);
+    const daysLeftToDeadline = Math.round((dateOnly(deadlineDate) - today) / 86400000) + 1;
+    return {
+      beforeDeadline: true,
+      deadlineDaysLeft: daysLeftToDeadline,
+      deadlineLabel,
+      phaseText: 'Ưu tiên độ phủ trước ngày ' + deadlineLabel + ' (còn ' + daysLeftToDeadline + ' ngày)'
+    };
+  }
+  return {
+    beforeDeadline: false,
+    deadlineDaysLeft: 0,
+    deadlineLabel,
+    phaseText: 'Độ phủ + Spin về đích cuối tháng'
+  };
+}
+
+function updateTargetDashboard(rowsOverride) {
+  const rows = Array.isArray(rowsOverride) ? rowsOverride : getRowsForSelectedMonth();
+  const stats = computeTargetStats(rows);
+  const daysLeft = getDaysRemainingInMonth(window.appState.selectedMonth || '');
+  const setText = (id, value) => {
+    const node = document.getElementById(id);
+    if (node) node.textContent = value;
+  };
+
+  setText('targetCoveragePercent', stats.totalCustomers ? (Math.round(stats.coveragePercent * 10) / 10) + '%' : '0%');
+  setText('targetCoverageCount', stats.checkedCustomers + '/' + stats.totalCustomers + ' (mục tiêu ' + stats.coverageTarget + ')');
+  setText('targetCoverageNeed', stats.coverageNeeded > 0 ? 'Cần thêm ' + stats.coverageNeeded + ' khách' : '✅ Đã đạt độ phủ');
+  const coverageNeedEl = document.getElementById('targetCoverageNeed');
+  if (coverageNeedEl) {
+    coverageNeedEl.classList.toggle('text-danger', stats.coverageNeeded > 0);
+    coverageNeedEl.classList.toggle('text-success', stats.coverageNeeded <= 0);
+  }
+
+  setText('targetSpinPercent', stats.spinTarget ? (Math.round((stats.totalChecks / stats.spinTarget) * 1000) / 10) + '%' : '0%');
+  setText('targetSpinCount', stats.totalChecks + '/' + stats.spinTarget);
+  setText('targetSpinNeed', stats.spinNeeded > 0 ? 'Cần thêm ' + stats.spinNeeded + ' lượt' : '✅ Đã đạt spin');
+  const spinNeedEl = document.getElementById('targetSpinNeed');
+  if (spinNeedEl) {
+    spinNeedEl.classList.toggle('text-danger', stats.spinNeeded > 0);
+    spinNeedEl.classList.toggle('text-success', stats.spinNeeded <= 0);
+  }
+
+  const phase = getCoveragePhaseInfo(window.appState.selectedMonth || '');
+  const coverageWeighted = stats.coverageProgressPercent * 0.5;
+  const spinWeighted = stats.spinProgressPercent * 0.5;
+  setText('targetTotalPercent', (Math.round(stats.totalPercent * 10) / 10) + '%');
+  setText('targetCoverageWeighted', (Math.round(coverageWeighted * 10) / 10) + '/50%');
+  setText('targetSpinWeighted', (Math.round(spinWeighted * 10) / 10) + '/50%');
+  const totalProgress = document.getElementById('targetTotalProgress');
+  if (totalProgress) {
+    totalProgress.style.width = Math.min(100, Math.max(0, stats.totalPercent)) + '%';
+    totalProgress.classList.toggle('bg-success', stats.totalPercent >= 100);
+    totalProgress.classList.toggle('bg-warning', stats.totalPercent < 100 && stats.totalPercent >= 50);
+    totalProgress.classList.toggle('bg-primary', stats.totalPercent < 50);
+  }
+  const phaseBadge = document.getElementById('targetCoveragePhase');
+  if (phaseBadge) {
+    phaseBadge.classList.remove('bg-warning', 'bg-info', 'bg-secondary', 'text-dark', 'text-white');
+    if (phase.beforeDeadline) {
+      phaseBadge.classList.add('bg-warning', 'text-dark');
+    } else if (phase.phaseText === 'Đã qua tháng') {
+      phaseBadge.classList.add('bg-secondary', 'text-white');
+    } else {
+      phaseBadge.classList.add('bg-info', 'text-dark');
+    }
+    phaseBadge.textContent = phase.phaseText || 'Theo dõi chỉ tiêu';
+  }
+
+  if (daysLeft === null) {
+    setText('targetDaysLeft', 'Chưa chọn kỳ');
+    setText('targetCoveragePerDay', '--');
+    setText('targetSpinPerDay', '--');
+    updateMoneyKpiDashboard(rows);
+    return;
+  }
+  setText('targetDaysLeft', daysLeft > 0 ? 'Còn ' + daysLeft + ' ngày' : 'Đã hết tháng');
+
+  const coverageDaysLeft = phase.beforeDeadline && phase.deadlineDaysLeft > 0 ? phase.deadlineDaysLeft : daysLeft;
+  if (coverageDaysLeft > 0) {
+    setText('targetCoveragePerDay', stats.coverageNeeded > 0 ? formatPerDayAverage(stats.coverageNeeded / coverageDaysLeft) : '0');
+  } else {
+    setText('targetCoveragePerDay', stats.coverageNeeded > 0 ? '—' : '0');
+  }
+  if (daysLeft > 0) {
+    setText('targetSpinPerDay', stats.spinNeeded > 0 ? formatPerDayAverage(stats.spinNeeded / daysLeft) : '0');
+  } else {
+    setText('targetSpinPerDay', stats.spinNeeded > 0 ? '—' : '0');
+  }
+  updateMoneyKpiDashboard(rows);
+}
+
+var KPI_CONFIG_KEY = 'f88_kpi_config_v1';
+var DEFAULT_KPI_CONFIG = { monthlyTarget: 90000000, riskAverage3m: 60000000 };
+
+function parseMoneyValue(value) {
+  if (value === undefined || value === null) return 0;
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const digits = String(value).replace(/[^\d-]/g, '');
+  const num = Number(digits);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function formatMoneyVnd(value) {
+  return Math.round(Number(value) || 0).toLocaleString('vi-VN') + ' đ';
+}
+
+function getCustomerFieldValue(customer, names) {
+  if (!customer) return '';
+  for (let i = 0; i < names.length; i += 1) {
+    const key = names[i];
+    if (Object.prototype.hasOwnProperty.call(customer, key)) {
+      const value = customer[key];
+      if (value !== undefined && value !== null && String(value).trim() !== '') return value;
+    }
+  }
+  const lowerMap = {};
+  Object.keys(customer).forEach((key) => { lowerMap[String(key).toLowerCase()] = customer[key]; });
+  for (let j = 0; j < names.length; j += 1) {
+    const value = lowerMap[String(names[j]).toLowerCase()];
+    if (value !== undefined && value !== null && String(value).trim() !== '') return value;
+  }
+  return '';
+}
+
+function getCustomerPrincipalDebt(customer) {
+  const raw = getCustomerFieldValue(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc', 'Du no goc']);
+  return parseMoneyValue(raw);
+}
+
+function getCustomerProfileInfo(customer) {
+  const noteCase = String(getCustomerFieldValue(customer, ['Note_case', 'Note case', 'Ghi_chu_case']) || '').trim();
+  const bucketOriginal = String(getCustomerFieldValue(customer, ['Bucket_goc', 'Bucket_phan_bo', 'Bucket']) || '').trim();
+  const bucketCurrent = String(getCustomerFieldValue(customer, ['Bucket_hien_tai', 'Bucket_phan_bo (2)']) || bucketOriginal || '').trim();
+  const nguon = String(getCustomerFieldValue(customer, ['Nguon', 'Nguồn']) || '').trim();
+  const product = String(getCustomerFieldValue(customer, ['san_pham', 'Sản phẩm']) || '').trim();
+  const cif = String(getCustomerFieldValue(customer, ['CIF_CODE', 'CIF', 'Ma_CIF', 'Mã CIF']) || '').trim();
+  const province = String(getCustomerFieldValue(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']) || '').trim();
+  const region = String(getCustomerFieldValue(customer, ['REGION_TAM_TRU', 'Vung_Tam_Tru']) || '').trim();
+  const totalRecovery = parseMoneyValue(getCustomerFieldValue(customer, [
+    'TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan', 'Tổng tiền đã thanh toán'
+  ]));
+  const lastPaymentRaw = getCustomerFieldValue(customer, ['LAST_DATE', 'Ngay_thanh_toan_cuoi', 'Ngày thanh toán cuối']);
+  const lastPaymentDate = parseSheetDateValue(lastPaymentRaw);
+  return {
+    noteCase,
+    bucket: bucketCurrent,
+    bucketOriginal,
+    nguon,
+    product,
+    cif,
+    province,
+    region,
+    totalRecovery,
+    lastPaymentDate
+  };
+}
+
+var MB_SETTLEMENT_SURCHARGE_RATE = 0.05;
+
+function isMbBankCustomer(customer) {
+  const profile = getCustomerProfileInfo(customer);
+  const key = String(profile.nguon || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .toUpperCase();
+  if (!key || key.indexOf('CIMB') !== -1) return false;
+  return key.indexOf('MB') === 0 || key.indexOf('NGANHANGMB') !== -1 || key.indexOf('QUANDOI') !== -1;
+}
+
+function getCustomerSettlementAmount(customer) {
+  const debt = getCustomerPrincipalDebt(customer);
+  if (debt <= 0) return 0;
+  return Math.round(debt * (isMbBankCustomer(customer) ? 1 + MB_SETTLEMENT_SURCHARGE_RATE : 1));
+}
+
+function getKpiConfig() {
+  try {
+    const raw = localStorage.getItem(KPI_CONFIG_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const monthlyTarget = parseMoneyValue(parsed && parsed.monthlyTarget);
+    const riskAverage3m = parseMoneyValue(parsed && parsed.riskAverage3m);
+    return {
+      monthlyTarget: monthlyTarget > 0 ? monthlyTarget : DEFAULT_KPI_CONFIG.monthlyTarget,
+      riskAverage3m: riskAverage3m > 0 ? riskAverage3m : DEFAULT_KPI_CONFIG.riskAverage3m
+    };
+  } catch (error) {
+    return { monthlyTarget: DEFAULT_KPI_CONFIG.monthlyTarget, riskAverage3m: DEFAULT_KPI_CONFIG.riskAverage3m };
+  }
+}
+
+function writeKpiConfig(config) {
+  try {
+    localStorage.setItem(KPI_CONFIG_KEY, JSON.stringify({
+      monthlyTarget: parseMoneyValue(config.monthlyTarget) || DEFAULT_KPI_CONFIG.monthlyTarget,
+      riskAverage3m: parseMoneyValue(config.riskAverage3m) || DEFAULT_KPI_CONFIG.riskAverage3m
+    }));
+  } catch (error) {
+    console.warn('Không lưu được cài đặt KPI:', error);
+  }
+}
+
+function fillKpiConfigInputs() {
+  const config = getKpiConfig();
+  const targetInput = document.getElementById('kpiMonthlyTargetInput');
+  const riskInput = document.getElementById('kpiRiskAverageInput');
+  if (targetInput && document.activeElement !== targetInput) targetInput.value = String(config.monthlyTarget);
+  if (riskInput && document.activeElement !== riskInput) riskInput.value = String(config.riskAverage3m);
+}
+
+function toggleKpiConfig() {
+  const box = document.getElementById('kpiConfigBox');
+  if (!box) return;
+  const willShow = box.classList.contains('d-none');
+  box.classList.toggle('d-none', !willShow);
+  if (willShow) fillKpiConfigInputs();
+}
+
+function saveKpiSettings() {
+  const targetInput = document.getElementById('kpiMonthlyTargetInput');
+  const riskInput = document.getElementById('kpiRiskAverageInput');
+  const config = {
+    monthlyTarget: targetInput ? parseMoneyValue(targetInput.value) : DEFAULT_KPI_CONFIG.monthlyTarget,
+    riskAverage3m: riskInput ? parseMoneyValue(riskInput.value) : DEFAULT_KPI_CONFIG.riskAverage3m
+  };
+  writeKpiConfig(config);
+  fillKpiConfigInputs();
+  updateMoneyKpiDashboard(getRowsForSelectedMonth());
+  showToast('Đã lưu cài đặt KPI: ' + formatMoneyVnd(getKpiConfig().monthlyTarget) + ' / ngưỡng ' + formatMoneyVnd(getKpiConfig().riskAverage3m) + '.', 'success');
+}
+
+function resetKpiSettings() {
+  writeKpiConfig(DEFAULT_KPI_CONFIG);
+  fillKpiConfigInputs();
+  updateMoneyKpiDashboard(getRowsForSelectedMonth());
+  showToast('Đã đặt lại KPI mặc định: 90.000.000 đ / 60.000.000 đ.', 'info');
+}
+
+window.toggleKpiConfig = toggleKpiConfig;
+window.saveKpiSettings = saveKpiSettings;
+window.resetKpiSettings = resetKpiSettings;
+
+function getPreviousMonthKeys(monthKey, count) {
+  const match = normalizeMonthKey(monthKey || '').match(/^(\d{2})(\d{4})$/);
+  if (!match) return [];
+  const baseMonth = Number(match[1]);
+  const baseYear = Number(match[2]);
+  const keys = [];
+  for (let i = count - 1; i >= 0; i -= 1) {
+    let month = baseMonth - i;
+    let year = baseYear;
+    while (month <= 0) {
+      month += 12;
+      year -= 1;
+    }
+    keys.push(String(month).padStart(2, '0') + year);
+  }
+  return keys;
+}
+
+function sumRowsCollected(rows) {
+  return (Array.isArray(rows) ? rows : []).reduce((sum, customer) => {
+    return sum + parseMoneyValue(getCustomerFieldValue(customer, ['So_tien_thanh_toan']));
+  }, 0);
+}
+
+function updateMoneyKpiDashboard(rowsOverride) {
+  const rows = Array.isArray(rowsOverride) ? rowsOverride : getRowsForSelectedMonth();
+  const config = getKpiConfig();
+  const selectedMonth = normalizeMonthKey(window.appState.selectedMonth || '');
+  const collected = sumRowsCollected(rows);
+  const target = config.monthlyTarget;
+  const riskThreshold = config.riskAverage3m;
+  const missing = Math.max(0, target - collected);
+  const percent = target > 0 ? (collected / target) * 100 : 0;
+
+  const setText = (id, value) => {
+    const node = document.getElementById(id);
+    if (node) node.textContent = value;
+  };
+  fillKpiConfigInputs();
+  setText('kpiCollected', formatMoneyVnd(collected));
+  setText('kpiMonthlyTarget', formatMoneyVnd(target));
+  setText('kpiMissing', formatMoneyVnd(missing));
+  setText('kpiPercent', target > 0 ? (Math.round(percent * 10) / 10) + '%' : '0%');
+  setText('kpiRiskThreshold', formatMoneyVnd(riskThreshold));
+
+  const progress = document.getElementById('kpiMoneyProgress');
+  if (progress) {
+    progress.style.width = Math.min(100, Math.max(0, percent)) + '%';
+    progress.classList.toggle('bg-success', percent >= 100);
+    progress.classList.toggle('bg-warning', percent < 100 && percent >= 50);
+    progress.classList.toggle('bg-danger', percent < 50);
+  }
+
+  const monthKeys = getPreviousMonthKeys(selectedMonth, 3);
+  const apiTotals = window.appState.monthlyTotals || {};
+  const monthEntries = monthKeys.map((key) => {
+    let value = null;
+    if (key === selectedMonth) {
+      value = collected;
+    } else if (Object.prototype.hasOwnProperty.call(apiTotals, key)) {
+      value = parseMoneyValue(apiTotals[key]);
+    } else {
+      const cached = readSheetCache(key);
+      if (cached && Array.isArray(cached.data)) value = sumRowsCollected(cached.data);
+    }
+    return { key, value };
+  });
+  const availableEntries = monthEntries.filter((entry) => entry.value !== null);
+  const avg = availableEntries.length
+    ? availableEntries.reduce((sum, entry) => sum + entry.value, 0) / availableEntries.length
+    : null;
+
+  setText('kpiAvg3m', avg !== null ? formatMoneyVnd(avg) + ' (' + availableEntries.length + ' tháng)' : '--');
+  setText('kpiMonthsBreakdown', monthEntries
+    .filter((entry) => entry.value !== null)
+    .map((entry) => formatMonthLabel(entry.key) + ': ' + formatMoneyVnd(entry.value))
+    .join(' • '));
+
+  const badge = document.getElementById('kpiRiskBadge');
+  if (badge) {
+    badge.classList.remove('bg-danger', 'bg-warning', 'bg-success', 'bg-secondary', 'text-dark');
+    if (avg === null) {
+      badge.classList.add('bg-secondary');
+      badge.textContent = 'Chưa đủ dữ liệu các tháng';
+    } else if (avg < riskThreshold) {
+      badge.classList.add('bg-danger');
+      badge.textContent = '⚠️ Nguy cơ tháng cuối: TB ' + availableEntries.length + ' tháng ' + formatMoneyVnd(avg) + ' < ' + formatMoneyVnd(riskThreshold);
+    } else if (collected < target) {
+      badge.classList.add('bg-warning', 'text-dark');
+      badge.textContent = '⏳ Chưa đạt KPI tháng, còn thiếu ' + formatMoneyVnd(missing);
+    } else {
+      badge.classList.add('bg-success');
+      badge.textContent = '✅ Đạt KPI tháng';
+    }
+  }
+
+  const totalDebt = rows.reduce((sum, customer) => sum + getCustomerPrincipalDebt(customer), 0);
+  const debtCount = rows.filter((customer) => getCustomerPrincipalDebt(customer) > 0).length;
+  setText('kpiDebtSummary', 'Tổng dư nợ gốc kỳ này: ' + formatMoneyVnd(totalDebt) + ' (' + debtCount + '/' + rows.length + ' khách có dư nợ)');
+}
+
+async function loadMonthlyTotals() {
+  try {
+    const result = await window.F88_API.fetch('monthlyTotals');
+    if (result && result.success !== false && result.totals && typeof result.totals === 'object') {
+      window.appState.monthlyTotals = result.totals;
+      updateMoneyKpiDashboard(getRowsForSelectedMonth());
+    }
+  } catch (error) {
+    console.warn('Không tải được tổng thu theo tháng:', error);
   }
 }
 
@@ -1390,6 +1868,9 @@ function updateCustomerState(rowIndex, patch) {
 
   applyPatch(window.appState.filteredData);
   applyPatch(window.appState.allData);
+  if (changed && typeof updateTargetDashboard === 'function') {
+    updateTargetDashboard(getRowsForSelectedMonth());
+  }
   return changed;
 }
 
@@ -1425,6 +1906,9 @@ function restoreCustomerFieldSnapshot(rowIndex, snapshot) {
 
   apply(window.appState.filteredData);
   apply(window.appState.allData);
+  if (typeof updateTargetDashboard === 'function') {
+    updateTargetDashboard(getRowsForSelectedMonth());
+  }
 }
 
 function patchSheetCacheRow(rowIndex, patch) {
@@ -1558,6 +2042,13 @@ function parseSheetDateValue(value) {
   if (yearMonthDay) {
     const [, year, month, day] = yearMonthDay;
     return new Date(Number(year), Number(month) - 1, Number(day));
+  }
+
+  if (/^\d{5}(\.\d+)?$/.test(str)) {
+    const serial = Number(str);
+    if (serial >= 20000 && serial <= 80000) {
+      return new Date(Math.round((serial - 25569) * 86400000));
+    }
   }
 
   const parsed = new Date(str);
@@ -1954,7 +2445,9 @@ function exportFilteredCsv() {
     'Ghi_chu', 'Nguoi_lien_he', 'WARD_HO_KHAU', 'WARD_TAM_TRU', 'SHOPNAME',
     'GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5',
     'Check_Ao', 'Check_GPS', 'Check_Time', 'So_lan_check', 'Ngay_qua_han',
-    'kehoachngay', 'Ngay_hen', 'So_tien_thanh_toan'
+    'kehoachngay', 'Ngay_hen', 'So_tien_thanh_toan',
+    'Du_no_goc', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE', 'Note_case',
+    'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham', 'PROVINCE_TAM_TRU', 'REGION_TAM_TRU'
   ];
   const lines = [fields.join(',')];
   rows.forEach((row) => {
@@ -2408,7 +2901,15 @@ function getCustomerPriorityScore(customer) {
     'Dễ làm việc': 4
   }, 0);
 
-  return timNhaScore * 3 + hdScore * 3 + doKhoScore * 2;
+  return timNhaScore * 3 + hdScore * 3 + doKhoScore * 2 + (() => {
+    const profile = getCustomerProfileInfo(customer);
+    let bonus = 0;
+    if (profile.noteCase === 'Paid/ptp tháng trước') bonus += 8;
+    if (profile.noteCase === 'Thuyên chuyển') bonus += 2;
+    if (profile.noteCase === 'B3 New') bonus += 4;
+    if (profile.bucket === 'B3') bonus += 4;
+    return bonus;
+  })();
 }
 
 function hasPriorityClassification(customer) {
@@ -2463,15 +2964,59 @@ function togglePriorityFilterMode() {
 
 window.togglePriorityFilterMode = togglePriorityFilterMode;
 
+function setTargetFilterButtonState(enabled) {
+  const button = document.getElementById('targetFilterToggleBtn');
+  if (!button) return;
+
+  button.classList.toggle('btn-success', !!enabled);
+  button.classList.toggle('btn-outline-success', !enabled);
+  button.setAttribute('aria-pressed', String(!!enabled));
+  button.title = enabled ? 'Bỏ lọc khách cần check theo chỉ tiêu' : 'Lọc khách cần check để đạt chỉ tiêu, sắp theo GPS gần nhất';
+  const label = button.querySelector('.target-filter-label');
+  if (label) label.textContent = enabled ? '🎯 Chỉ tiêu: BẬT' : '🎯 Chỉ tiêu';
+}
+
+async function toggleTargetFilterMode() {
+  const enabled = !window.appState.targetFilterEnabled;
+  if (enabled && !window.appState.currentLocation) {
+    try {
+      await locateCurrentPosition();
+    } catch (error) {
+      console.warn('Không lấy được vị trí cho lọc chỉ tiêu:', error);
+    }
+  }
+  window.appState.targetFilterEnabled = enabled;
+  setTargetFilterButtonState(enabled);
+  filterData();
+  if (!enabled) {
+    showToast('Đã tắt lọc chỉ tiêu.', 'info');
+    return;
+  }
+  const hasLocation = !!window.appState.currentLocation;
+  showToast(
+    hasLocation
+      ? 'Đã lọc khách cần check theo chỉ tiêu (gần GPS nhất trước).'
+      : 'Đã lọc khách cần check theo chỉ tiêu (chưa có vị trí GPS để sắp gần nhất).',
+    hasLocation ? 'info' : 'warning'
+  );
+}
+
+window.toggleTargetFilterMode = toggleTargetFilterMode;
+
 function buildCustomerCardHtml(customer, index) {
   const name = customer.Ten_khach_hang || customer['Ten_khach_hang'] || 'Khách hàng';
   const soHd = customer.so_hd || customer['so_hd'] || '---';
   const phone = customer.sdt || customer['sdt'] || '';
   const rowIndex = getCustomerRowKey(customer) || Number(customer.rowIndex || customer['rowIndex'] || index + 2);
   const isSettled = String(customer.Trang_thai_hd || customer['Trang_thai_hd'] || '').trim() === 'Đã tất toán';
+  const paidAmount = parseMoneyValue(getCustomerFieldValue(customer, ['So_tien_thanh_toan']));
   const paidStr = isSettled
-    ? (customer.So_tien_thanh_toan ? Number(customer.So_tien_thanh_toan).toLocaleString() + ' VNĐ • Đã tất toán' : 'Đã tất toán')
-    : (customer.So_tien_thanh_toan ? Number(customer.So_tien_thanh_toan).toLocaleString() + ' VNĐ' : 'Chưa thanh toán');
+    ? (paidAmount > 0 ? formatMoneyVnd(paidAmount) + ' • Đã tất toán' : 'Đã tất toán')
+    : (paidAmount > 0 ? formatMoneyVnd(paidAmount) : 'Chưa thanh toán');
+  const principalDebt = getCustomerPrincipalDebt(customer);
+  const profile = getCustomerProfileInfo(customer);
+  const isMbBank = isMbBankCustomer(customer);
+  const settlementAmount = getCustomerSettlementAmount(customer);
   const overdueRaw = Number(customer.Ngay_qua_han ?? customer['Ngay_qua_han'] ?? 0) || 0;
   const ngayQuaHan = overdueRaw > 0 ? `${overdueRaw} (${formatOverdueDays(overdueRaw)})` : '---';
   const checkCount = Number(customer.So_lan_check ?? customer['So_lan_check'] ?? 0) || 0;
@@ -2513,6 +3058,10 @@ function buildCustomerCardHtml(customer, index) {
             ${checkedToday ? '<span class="badge bg-success text-white border border-success">✓ hôm nay</span>' : ''}
             <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ${checkCount} lần</span>
             ${overdueRaw > 0 ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle">⏰ ${escapeHtml(ngayQuaHan)}</span>` : '<span class="badge bg-light text-secondary border border-secondary-subtle">⏰ ---</span>'}
+            ${principalDebt > 0 ? `<span class="badge bg-danger text-white border border-danger">💰 Dư nợ: ${escapeHtml(formatMoneyVnd(principalDebt))}</span>` : ''}
+            ${profile.noteCase ? `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">🏷️ ${escapeHtml(profile.noteCase)}</span>` : ''}
+            ${profile.bucket ? `<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">📦 ${escapeHtml(profile.bucket)}</span>` : ''}
+            ${profile.nguon ? `<span class="badge bg-light text-dark border">🔖 ${escapeHtml(profile.nguon)}${isMbBank ? ' • +5% tất toán' : ''}</span>` : ''}
             ${provinceBadgeHtml || ''}
             ${tamTruBadgeHtml || ''}
             ${planBadgeHtml ? `<span class="d-block mt-1">${planBadgeHtml}</span>` : ''}
@@ -2629,13 +3178,28 @@ function buildCustomerCardHtml(customer, index) {
           </div>
 
           <div class="small fw-bold text-success mt-3 mb-2">💰 Thanh toán:</div>
+          <div class="small mb-2">💵 Dư nợ gốc: <strong id="debt_${rowIndex}" class="text-danger">${principalDebt > 0 ? escapeHtml(formatMoneyVnd(principalDebt)) : '---'}</strong>
+            ${principalDebt > 0 && isMbBank ? `<span class="badge bg-warning text-dark ms-1">MB +5%</span><br><span class="text-secondary">Tất toán MB: <strong class="text-danger">${escapeHtml(formatMoneyVnd(settlementAmount))}</strong> (gồm +5% = ${escapeHtml(formatMoneyVnd(settlementAmount - principalDebt))})</span>` : ''}
+          </div>
+          ${(profile.totalRecovery > 0 || profile.lastPaymentDate || profile.cif) ? `<div class="small text-secondary mb-2">
+            ${profile.totalRecovery > 0 ? `💼 Đã thu lũy kế: <strong>${escapeHtml(formatMoneyVnd(profile.totalRecovery))}</strong>` : ''}
+            ${profile.lastPaymentDate ? `${profile.totalRecovery > 0 ? ' • ' : ''}🕒 TT gần nhất: <strong>${escapeHtml(profile.lastPaymentDate.toLocaleDateString('vi-VN'))}</strong>` : ''}
+            ${profile.cif ? `${profile.totalRecovery > 0 || profile.lastPaymentDate ? ' • ' : ''}🆔 CIF: <strong>${escapeHtml(profile.cif)}</strong>` : ''}
+            ${profile.region || profile.province ? `<br>🌐 ${escapeHtml([profile.region, profile.province].filter(Boolean).join(' - '))}` : ''}
+          </div>` : ''}
           <div class="d-flex align-items-center gap-2 mb-2">
             <span id="text_paid_${rowIndex}" class="flex-grow-1 text-secondary small">${escapeHtml(paidStr)}</span>
             <button class="btn btn-sm p-0 ms-1 text-primary" onclick="toggleEdit(${rowIndex}, 'paid')">✏️</button>
           </div>
+          <div class="d-flex gap-1 flex-wrap mb-2">
+            <button class="btn btn-sm btn-outline-success fw-bold" type="button" onclick="addQuickPayment(${rowIndex}, 500000)">+500K</button>
+            <button class="btn btn-sm btn-outline-success fw-bold" type="button" onclick="addQuickPayment(${rowIndex}, 1000000)">+1Tr</button>
+            <button class="btn btn-sm btn-outline-success fw-bold" type="button" onclick="addQuickPayment(${rowIndex}, 2000000)">+2Tr</button>
+            ${principalDebt > 0 ? `<button class="btn btn-sm btn-success fw-bold" type="button" onclick="collectFullDebt(${rowIndex})" title="Thu đủ dư nợ gốc${isMbBank ? ' + 5% nguồn MB' : ''} và tất toán">Thu đủ dư nợ${isMbBank ? ' (+5% MB)' : ''}</button>` : ''}
+          </div>
           <div id="box_paid_${rowIndex}" class="d-none mt-1">
             <div class="input-group input-group-sm">
-              <input type="number" id="input_paid_${rowIndex}" class="form-control" value="${escapeHtml(customer.So_tien_thanh_toan || '')}">
+              <input type="number" id="input_paid_${rowIndex}" class="form-control" value="${escapeHtml(paidAmount || customer.So_tien_thanh_toan || '')}">
               <button class="btn btn-success" onclick="savePaidAmountInline(${rowIndex})">Lưu</button>
               <button class="btn btn-secondary" onclick="toggleEdit(${rowIndex}, 'paid')">Hủy</button>
             </div>
@@ -3183,6 +3747,44 @@ async function savePaidAmountInline(rowIndex) {
   }
 }
 
+async function addQuickPayment(rowIndex, amount) {
+  const customer = findCustomerByRowIndex(rowIndex) || {};
+  const current = parseMoneyValue(getCustomerFieldValue(customer, ['So_tien_thanh_toan']));
+  const addAmount = Number(amount) || 0;
+  if (addAmount <= 0) return;
+  const next = current + addAmount;
+  if (!window.confirm(`Xác nhận thu thêm ${formatMoneyVnd(addAmount)}? Tổng đã thu trong kỳ sẽ là ${formatMoneyVnd(next)}.`)) return;
+  const saved = await quickUpdateCustomerFields(rowIndex, { So_tien_thanh_toan: next });
+  if (saved) {
+    showToast('Đã ghi nhận thu ' + formatMoneyVnd(addAmount) + '.', 'success');
+  }
+}
+
+async function collectFullDebt(rowIndex) {
+  const customer = findCustomerByRowIndex(rowIndex) || {};
+  const debt = getCustomerPrincipalDebt(customer);
+  if (debt <= 0) {
+    showToast('Khách chưa có dư nợ gốc để tất toán.', 'warning');
+    return;
+  }
+  const isMbBank = isMbBankCustomer(customer);
+  const settlement = getCustomerSettlementAmount(customer);
+  const surcharge = Math.max(0, settlement - debt);
+  const current = parseMoneyValue(getCustomerFieldValue(customer, ['So_tien_thanh_toan']));
+  const next = current + settlement;
+  const breakdown = isMbBank
+    ? `gốc ${formatMoneyVnd(debt)} + 5% MB ${formatMoneyVnd(surcharge)} = ${formatMoneyVnd(settlement)}`
+    : formatMoneyVnd(settlement);
+  if (!window.confirm(`Xác nhận thu đủ ${breakdown} và tất toán hợp đồng? (Tổng đã thu trong kỳ: ${formatMoneyVnd(next)})`)) return;
+  const saved = await quickUpdateCustomerFields(rowIndex, {
+    So_tien_thanh_toan: next,
+    Trang_thai_hd: 'Đã tất toán'
+  });
+  if (saved) {
+    showToast('Đã thu đủ dư nợ' + (isMbBank ? ' (+5% MB)' : '') + ' và tất toán hợp đồng.', 'success');
+  }
+}
+
 async function updateFieldAndNotify(rowIndex, fieldName, value) {
   const saved = await quickUpdateCustomer(rowIndex, fieldName, value);
   if (saved) {
@@ -3358,6 +3960,7 @@ window.resetFilters = function () {
   window.appState.dailyPlanFilterEnabled = false;
   window.appState.deadlineSortEnabled = false;
   window.appState.priorityFilterEnabled = false;
+  window.appState.targetFilterEnabled = false;
   window.appState.deadlineFilter = '';
   window.appState.apFilterType = 'mixed';
   window.appState.expandedApGroupKey = null;
@@ -3385,6 +3988,7 @@ window.resetFilters = function () {
   if (apSwitch) apSwitch.classList.add('d-none');
   setDeadlineSortButtonState(false);
   setPriorityFilterButtonState(false);
+  setTargetFilterButtonState(false);
   filterData();
   showToast('Đã đặt lại bộ lọc.', 'secondary');
 };

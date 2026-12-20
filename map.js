@@ -591,6 +591,9 @@ function locateMyPosition() {
       window.mapState.map.setView([window.mapState.myLocation.lat, window.mapState.myLocation.lng], 14);
     }
     showToast('Đã định vị vị trí của bạn.', 'success');
+    if (typeof filterAndRenderMap === 'function' && Array.isArray(window.mapState.allData) && window.mapState.allData.length) {
+      filterAndRenderMap();
+    }
   }, function () {
     showToast('Không lấy được vị trí hiện tại.', 'danger');
   }, { enableHighAccuracy: true });
@@ -1497,6 +1500,97 @@ function toggleMapPriorityFilter(forceState) {
   showToast(nextState ? 'Đã bật lọc ưu tiên khách đã phân loại.' : 'Đã tắt lọc ưu tiên.', 'info');
 }
 
+function getMapCustomerMonthlyCheckCount(customer) {
+  if (!customer) return 0;
+  const raw = customer.So_lan_check ?? customer['So_lan_check'] ?? customer.solancheck ?? customer['solancheck'] ?? 0;
+  let count = Math.max(0, Math.floor(Number(raw) || 0));
+  if (count === 0) {
+    const gps = String(getObjectValueByAnyKey(customer, ['Check_GPS']) || '').trim();
+    const ao = String(getObjectValueByAnyKey(customer, ['Check_Ao']) || '').trim();
+    if (gps || ao) count = 1;
+  }
+  return count;
+}
+
+function computeMapTargetStats(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const totalCustomers = list.length;
+  let checkedCustomers = 0;
+  let totalChecks = 0;
+  list.forEach((customer) => {
+    const count = getMapCustomerMonthlyCheckCount(customer);
+    if (count > 0) checkedCustomers += 1;
+    totalChecks += count;
+  });
+  const coverageTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 0.95) : 0;
+  const spinTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 1.5) : 0;
+  return {
+    totalCustomers,
+    checkedCustomers,
+    totalChecks,
+    coverageTarget,
+    coverageNeeded: Math.max(0, coverageTarget - checkedCustomers),
+    spinTarget,
+    spinNeeded: Math.max(0, spinTarget - totalChecks)
+  };
+}
+
+var MAP_COVERAGE_PRIORITY_DEADLINE_DAY = 20;
+
+function getMapCoveragePhaseInfo(monthKey) {
+  const normalized = normalizeMonthKey(monthKey || '');
+  const match = normalized.match(/^(\d{2})(\d{4})$/);
+  if (!match) return { beforeDeadline: false };
+  const month = Number(match[1]);
+  const year = Number(match[2]);
+  if (!month || month < 1 || month > 12) return { beforeDeadline: false };
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const monthStart = new Date(year, month - 1, 1);
+  const monthEnd = new Date(year, month, 0);
+  if (today > monthEnd) return { beforeDeadline: false };
+  if (today < monthStart) return { beforeDeadline: true };
+  return { beforeDeadline: today.getDate() < MAP_COVERAGE_PRIORITY_DEADLINE_DAY };
+}
+
+function syncMapTargetButtonState() {
+  const checkbox = document.getElementById('mapTargetFilterToggle');
+  const button = document.getElementById('mapTargetActionBtn');
+  const enabled = !!(checkbox && checkbox.checked);
+
+  if (button) {
+    button.classList.toggle('btn-success', enabled);
+    button.classList.toggle('btn-outline-success', !enabled);
+    button.setAttribute('aria-pressed', String(enabled));
+    button.title = enabled ? 'Bỏ lọc khách cần check theo chỉ tiêu' : 'Lọc khách cần check để đạt chỉ tiêu, gần GPS nhất trước';
+    const label = button.querySelector('.map-action-label');
+    if (label) {
+      label.textContent = enabled ? '🎯 Chỉ tiêu: BẬT' : '🎯 Chỉ tiêu';
+    }
+  }
+}
+
+function toggleMapTargetFilter(forceState) {
+  const checkbox = document.getElementById('mapTargetFilterToggle');
+  if (!checkbox) return;
+
+  const nextState = typeof forceState === 'boolean' ? forceState : !checkbox.checked;
+  checkbox.checked = nextState;
+  syncMapTargetButtonState();
+  if (nextState) {
+    const checkState = document.getElementById('mapCheckState');
+    if (checkState && checkState.value === 'chua_check') {
+      checkState.value = 'tat_ca';
+    }
+    if (!window.mapState.myLocation) {
+      locateMyPosition();
+    }
+  }
+  window.mapState.mapVisibleCount = 20;
+  filterAndRenderMap();
+  showToast(nextState ? 'Đã bật lọc khách cần check theo chỉ tiêu (gần GPS nhất trước).' : 'Đã tắt lọc chỉ tiêu.', 'info');
+}
+
 function hasOpenMapCustomerFocusForBackgroundSync() {
   return Number.isFinite(window.mapState?.focusedCustomerRow) && Number(window.mapState.focusedCustomerRow) > 0;
 }
@@ -1522,6 +1616,9 @@ function filterAndRenderMap() {
   const deadlineFilter = document.getElementById('mapDeadlineFilter')?.value || '';
   const dailyPlanOnly = !!document.getElementById('mapKehoachFilterToggle')?.checked;
   const priorityOnly = !!document.getElementById('mapPriorityFilterToggle')?.checked;
+  const targetOnly = !!document.getElementById('mapTargetFilterToggle')?.checked;
+  const targetStats = targetOnly ? computeMapTargetStats(window.mapState.allData || []) : null;
+  const targetPhase = targetOnly ? getMapCoveragePhaseInfo(window.mapState.selectedMonth || '') : null;
 
   const filtered = window.mapState.allData.filter((customer) => {
     const checkValue = String(getObjectValueByAnyKey(customer, ['Check_GPS', 'check_gps']) || '').trim();
@@ -1529,10 +1626,20 @@ function filterAndRenderMap() {
     const gpsCandidate = getPreferredGpsValue(customer);
     const gpsCoord = parseGpsCoord(gpsCandidate);
 
-    if (!gpsCoord && !priorityOnly) return false;
+    if (!gpsCoord && !priorityOnly && !targetOnly) return false;
 
     if (dailyPlanOnly && !isPlannedTodayPending(customer)) return false;
     if (priorityOnly && !hasMapPriorityClassification(customer)) return false;
+    if (targetOnly && targetStats) {
+      const monthlyCount = getMapCustomerMonthlyCheckCount(customer);
+      if (targetPhase && targetPhase.beforeDeadline && targetStats.coverageNeeded > 0) {
+        if (monthlyCount !== 0) return false;
+      } else {
+        const needsForCoverage = targetStats.coverageNeeded > 0 && monthlyCount === 0;
+        const needsForSpin = targetStats.spinNeeded > 0 && monthlyCount < 2;
+        if (!needsForCoverage && !needsForSpin) return false;
+      }
+    }
 
     if (checkState === 'chua_check') {
       if (checkValue !== '' || aoValue !== '') return false;
@@ -1585,6 +1692,9 @@ function filterAndRenderMap() {
   let sortedFiltered = sortCustomersByDistance(filtered);
   if (priorityOnly) {
     sortedFiltered = [...sortedFiltered].sort((a, b) => getMapCustomerPriorityScore(b) - getMapCustomerPriorityScore(a));
+  }
+  if (targetOnly) {
+    sortedFiltered = sortCustomersByDistance(sortedFiltered);
   }
   window.mapState.filteredData = sortedFiltered;
   window.mapState.priorityRanks = {};
@@ -1959,6 +2069,9 @@ function resetMapFilters() {
   const priorityToggle = document.getElementById('mapPriorityFilterToggle');
   if (priorityToggle) priorityToggle.checked = false;
   syncMapPriorityButtonState();
+  const targetToggle = document.getElementById('mapTargetFilterToggle');
+  if (targetToggle) targetToggle.checked = false;
+  syncMapTargetButtonState();
   window.mapState.priorityRanks = {};
   window.mapState.mapVisibleCount = 20;
   loadMapDataAndRender();
@@ -1989,6 +2102,7 @@ window.filterAndRenderMap = filterAndRenderMap;
 window.setMapCustomerPlanToday = setMapCustomerPlanToday;
 window.toggleMapDailyPlanFilter = toggleMapDailyPlanFilter;
 window.toggleMapPriorityFilter = toggleMapPriorityFilter;
+window.toggleMapTargetFilter = toggleMapTargetFilter;
 window.locateMyPosition = locateMyPosition;
 window.toggleMapSidebar = toggleMapSidebar;
 window.toggleAllCustomerFocus = toggleAllCustomerFocus;

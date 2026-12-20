@@ -49,8 +49,7 @@ var PERIOD_ONLY_HEADERS = [
   'Updated_At',
   'So_tien_thanh_toan',
   'kehoachngay',
-  'Ngay_hen',
-  'Ngay_qua_han'
+  'Ngay_hen'
 ];
 
 // Trường dùng lại giữa các kỳ: sống ở tab data, được bù xuống tab tháng khi trống.
@@ -77,8 +76,36 @@ var REUSABLE_HEADERS = [
   'GPS_AP_NEW',
   'GPS_AP_OLD',
   'Gps_Uu_Tien',
-  'dalienhe_phone'
+  'dalienhe_phone',
+  'Du_no_goc',
+  'Ngay_qua_han',
+  'CIF_CODE',
+  'TOTAL_RECOVERY',
+  'LAST_DATE',
+  'Note_case',
+  'Bucket_goc',
+  'Bucket_hien_tai',
+  'Nguon',
+  'san_pham',
+  'PROVINCE_TAM_TRU',
+  'REGION_TAM_TRU'
 ];
+
+// Tên cột tương đương khi đọc từ tab tháng hoặc tab data (có tháng thiếu cột).
+var REUSABLE_FIELD_ALIASES = {
+  'Du_no_goc': ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc', 'Du no goc'],
+  'Ngay_qua_han': ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han'],
+  'CIF_CODE': ['CIF_CODE', 'CIF', 'Ma_CIF', 'Mã CIF'],
+  'TOTAL_RECOVERY': ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan', 'Tổng tiền đã thanh toán'],
+  'LAST_DATE': ['LAST_DATE', 'Ngay_thanh_toan_cuoi', 'Ngày thanh toán cuối'],
+  'Note_case': ['Note_case', 'Note case', 'Ghi_chu_case'],
+  'Bucket_goc': ['Bucket_goc'],
+  'Bucket_hien_tai': ['Bucket_hien_tai'],
+  'Nguon': ['Nguon', 'Nguồn'],
+  'san_pham': ['san_pham', 'Sản phẩm'],
+  'PROVINCE_TAM_TRU': ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru'],
+  'REGION_TAM_TRU': ['REGION_TAM_TRU', 'Vung_Tam_Tru']
+};
 
 // Cột trùng trường dùng lại: chỉ giữ ở tab data, xoá khỏi tab tháng.
 var MONTH_REDUNDANT_HEADERS = [
@@ -241,14 +268,27 @@ function getDataReusableRows(dataSheet) {
     return normalizeText(header).toLowerCase();
   });
   var indexByHeader = {};
+  var indexByNorm = {};
   headers.forEach(function (header, i) {
     if (indexByHeader[header] === undefined) indexByHeader[header] = i;
+    var norm = normalizeFieldKey(header);
+    if (norm && indexByNorm[norm] === undefined) indexByNorm[norm] = i;
   });
 
   return values.slice(1).map(function (row) {
     var obj = {};
     REUSABLE_HEADERS.forEach(function (header) {
       var idx = indexByHeader[header.toLowerCase()];
+      if (idx === undefined) {
+        var aliases = REUSABLE_FIELD_ALIASES[header] || [];
+        for (var a = 0; a < aliases.length; a++) {
+          var aliasIdx = indexByNorm[normalizeFieldKey(aliases[a])];
+          if (aliasIdx !== undefined) {
+            idx = aliasIdx;
+            break;
+          }
+        }
+      }
       if (idx !== undefined) obj[header] = row[idx];
     });
     return obj;
@@ -729,6 +769,20 @@ function getSheetRowsAsObjects(sheet) {
       }
       if (value === '' && row[positions[0]] !== undefined) value = row[positions[0]];
       obj[header] = value;
+
+      // Cột trùng tên: giữ thêm giá trị cột thứ 2 để dùng cho Bucket hiện tại.
+      if (positions.length > 1) {
+        var secondValue = '';
+        for (var q = 1; q < positions.length; q++) {
+          var candidate2 = row[positions[q]];
+          if (candidate2 !== undefined && candidate2 !== null && String(candidate2).trim() !== '') {
+            secondValue = candidate2;
+            break;
+          }
+        }
+        if (secondValue === '' && row[positions[1]] !== undefined) secondValue = row[positions[1]];
+        obj[header + ' (2)'] = secondValue;
+      }
     });
     return obj;
   });
@@ -813,12 +867,17 @@ function getSheetByMonthOrData(ss, monthParam) {
 function mergeMonthRowsWithDataSheet(monthRows, dataRows) {
   var dataRowsByContract = {};
   var dataRowsByPhone = {};
+  var dataRowsByCif = {};
   var dataNameBuckets = {};
 
   dataRows.forEach(function (row) {
     var key = normalizeContractKey(getRowContractNumber(row));
     if (key && !dataRowsByContract[key]) {
       dataRowsByContract[key] = row;
+    }
+    var cif = normalizeContractKey(getRowFieldValueByAliases(row, 'CIF_CODE'));
+    if (cif && !dataRowsByCif[cif]) {
+      dataRowsByCif[cif] = row;
     }
     var phone = digitsOnly(getRowPhone(row));
     if (phone.length >= 9 && !dataRowsByPhone[phone]) {
@@ -839,9 +898,11 @@ function mergeMonthRowsWithDataSheet(monthRows, dataRows) {
 
   return monthRows.map(function (row) {
     var key = normalizeContractKey(getRowContractNumber(row));
+    var cif = normalizeContractKey(getRowFieldValueByAliases(row, 'CIF_CODE'));
     var phone = digitsOnly(getRowPhone(row));
     var name = normalizeCustomerName(getRowFieldValue(row, 'Ten_khach_hang'));
     var sourceRow = (key && dataRowsByContract[key]) ||
+      (cif && dataRowsByCif[cif]) ||
       (phone.length >= 9 && dataRowsByPhone[phone]) ||
       (name && dataRowsByName[name]) || null;
     if (!sourceRow) return row;
@@ -863,6 +924,83 @@ function mergeMonthRowsWithDataSheet(monthRows, dataRows) {
 
     return row;
   });
+}
+
+function normalizeFieldKey(value) {
+  return String(value == null ? '' : value)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function getRowFieldValueByAliases(row, fieldName) {
+  if (!row) return undefined;
+  var direct = getRowFieldValue(row, fieldName);
+  if (direct !== undefined && direct !== null && String(direct).trim() !== '') return direct;
+  var aliases = REUSABLE_FIELD_ALIASES[fieldName] || [];
+  for (var i = 0; i < aliases.length; i++) {
+    var value = getRowFieldValue(row, aliases[i]);
+    if (value !== undefined && value !== null && String(value).trim() !== '') return value;
+  }
+  return direct;
+}
+
+function isBlankCellValue(value) {
+  return value === undefined || value === null || String(value).trim() === '';
+}
+
+function applyReusableFieldAliases(row) {
+  if (!row) return row;
+  Object.keys(REUSABLE_FIELD_ALIASES).forEach(function (fieldName) {
+    var value = getRowFieldValueByAliases(row, fieldName);
+    if (isBlankCellValue(value)) return;
+    if (isBlankCellValue(getRowFieldValue(row, fieldName))) {
+      row[fieldName] = value;
+    }
+  });
+
+  // Tab tháng có 2 cột trùng tên Bucket_phan_bo: cột đầu là bucket gốc, cột sau là bucket hiện tại.
+  var bucketFirst = getRowFieldValue(row, 'Bucket_phan_bo');
+  if (isBlankCellValue(bucketFirst)) bucketFirst = getRowFieldValue(row, 'Bucket');
+  var bucketSecond = getRowFieldValue(row, 'Bucket_phan_bo (2)');
+  if (isBlankCellValue(bucketSecond)) bucketSecond = bucketFirst;
+  if (!isBlankCellValue(bucketFirst)) {
+    if (isBlankCellValue(getRowFieldValue(row, 'Bucket_goc'))) row['Bucket_goc'] = bucketFirst;
+    if (isBlankCellValue(getRowFieldValue(row, 'Bucket_hien_tai'))) {
+      row['Bucket_hien_tai'] = !isBlankCellValue(bucketSecond) ? bucketSecond : bucketFirst;
+    }
+  }
+  return row;
+}
+
+function findMonthReusableIndex(monthLower, monthNormIndex, headerName) {
+  var lower = String(headerName).toLowerCase();
+  if (monthLower && monthLower[lower] !== undefined) return monthLower[lower];
+  var aliases = REUSABLE_FIELD_ALIASES[headerName] || [headerName];
+  for (var i = 0; i < aliases.length; i++) {
+    var idx = monthNormIndex ? monthNormIndex[normalizeFieldKey(aliases[i])] : undefined;
+    if (idx !== undefined) return idx;
+  }
+  return undefined;
+}
+
+function findMonthSyncReusableIndex(monthLower, monthNormIndex, monthNormPositions, headerName) {
+  var bucketList = monthNormPositions ? monthNormPositions['bucketphanbo'] : null;
+  if (headerName === 'Bucket_goc') {
+    if (bucketList && bucketList.length) return bucketList[0];
+    var plainBucket = monthNormPositions ? monthNormPositions['bucket'] : null;
+    if (plainBucket && plainBucket.length) return plainBucket[0];
+    return findMonthReusableIndex(monthLower, monthNormIndex, headerName);
+  }
+  if (headerName === 'Bucket_hien_tai') {
+    if (bucketList && bucketList.length > 1) return bucketList[1];
+    if (bucketList && bucketList.length === 1) return bucketList[0];
+    var plainBucket2 = monthNormPositions ? monthNormPositions['bucket'] : null;
+    if (plainBucket2 && plainBucket2.length) return plainBucket2[0];
+    return findMonthReusableIndex(monthLower, monthNormIndex, headerName);
+  }
+  return findMonthReusableIndex(monthLower, monthNormIndex, headerName);
 }
 
 function getRowFieldValue(row, fieldName) {
@@ -944,6 +1082,7 @@ function findDataRowForCustomer(dataSheet, headers, match) {
   if (lastRow < 2) return -1;
 
   var soHd = normalizeText(match && match.soHd);
+  var cif = normalizeContractKey(match && match.cif);
   var phone = digitsOnly(match && match.phone);
   var name = normalizeText(match && match.name).toLowerCase();
 
@@ -960,6 +1099,16 @@ function findDataRowForCustomer(dataSheet, headers, match) {
       }
     }
     if (normalizedMatch !== null) return normalizedMatch;
+  }
+
+  if (cif) {
+    var cifCol = findHeaderIndex(headers, 'CIF_CODE');
+    if (cifCol !== -1) {
+      var cifValues = dataSheet.getRange(2, cifCol + 1, lastRow - 1, 1).getValues();
+      for (var cIdx = 0; cIdx < cifValues.length; cIdx++) {
+        if (normalizeContractKey(cifValues[cIdx][0]) === cif) return cIdx + 2;
+      }
+    }
   }
 
   if (phone) {
@@ -993,7 +1142,8 @@ function upsertReusableToData(dataSheet, match, patch, sourceMonth) {
   var soHd = normalizeText(match && match.soHd ? match.soHd : '');
   var phone = normalizeText(match && match.phone ? match.phone : '');
   var name = normalizeText(match && match.name ? match.name : '');
-  if (!soHd && !phone && !name) return { updated: false, created: false };
+  var cif = normalizeText(match && match.cif ? match.cif : '');
+  if (!soHd && !phone && !name && !cif) return { updated: false, created: false };
 
   ensureDataReusableHeaders(dataSheet);
   var lastRow = dataSheet.getLastRow();
@@ -1012,7 +1162,7 @@ function upsertReusableToData(dataSheet, match, patch, sourceMonth) {
   Object.keys(patch).forEach(function (fieldName) {
     patchByLower[String(fieldName).trim().toLowerCase()] = patch[fieldName];
   });
-  var rowNum = findDataRowForCustomer(dataSheet, headers, { soHd: soHd, phone: phone, name: name });
+  var rowNum = findDataRowForCustomer(dataSheet, headers, { soHd: soHd, cif: cif, phone: phone, name: name });
   var updatedAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
   var monthValue = normalizeMonthName(sourceMonth);
 
@@ -1037,12 +1187,13 @@ function upsertReusableToData(dataSheet, match, patch, sourceMonth) {
     return { updated: true, created: false };
   }
 
-  // Không tạo dòng mới khi thiếu cả số HĐ lẫn số điện thoại, tránh sinh bản ghi mồ côi trong data.
-  if (!soHd && phone.length < 9) return { updated: false, created: false, reason: 'missing_contract' };
+  // Không tạo dòng mới khi thiếu cả số HĐ, số điện thoại và CIF, tránh sinh bản ghi mồ côi trong data.
+  if (!soHd && phone.length < 9 && !cif) return { updated: false, created: false, reason: 'missing_contract' };
 
   var newRow = headers.map(function (headerName) {
     var lower = headerName.toLowerCase();
     if (lower === 'so_hd') return soHd;
+    if (lower === 'cif_code' && !Object.prototype.hasOwnProperty.call(patchByLower, 'cif_code')) return cif;
     if (lower === 'sdt' && !Object.prototype.hasOwnProperty.call(patchByLower, 'sdt')) return phone;
     if (lower === 'ten_khach_hang' && !Object.prototype.hasOwnProperty.call(patchByLower, 'ten_khach_hang')) return name;
     if (lower === 'first_seen_month' || lower === 'last_seen_month' || lower === 'source_month') return monthValue;
@@ -1106,11 +1257,40 @@ function doGet(e) {
       return responseJson({ success: true, months: months });
     }
 
+    if (action === 'monthlyTotals') {
+      var totalMonths = getMonthSheetNamesAscending(ss);
+      var totals = {};
+      totalMonths.forEach(function (sheetName) {
+        var mSheet = ss.getSheetByName(sheetName);
+        if (!mSheet) return;
+        var mValues = mSheet.getDataRange().getValues();
+        if (!mValues || mValues.length <= 1) {
+          totals[sheetName] = 0;
+          return;
+        }
+        var mHeaders = mValues[0].map(function (h) { return normalizeText(h).toLowerCase(); });
+        var payIdx = mHeaders.indexOf('so_tien_thanh_toan');
+        if (payIdx === -1) {
+          totals[sheetName] = 0;
+          return;
+        }
+        var sum = 0;
+        for (var mr = 1; mr < mValues.length; mr++) {
+          var raw = mValues[mr][payIdx];
+          var num = Number(String(raw == null ? '' : raw).replace(/[^\d.-]/g, ''));
+          if (isFinite(num) && num > 0) sum += num;
+        }
+        totals[sheetName] = sum;
+      });
+      return responseJson({ success: true, totals: totals });
+    }
+
     if (action === 'getData') {
       var selectedMonth = normalizeMonthName(e && e.parameter ? e.parameter.month : '');
       var sheet = getSheetByMonthOrData(ss, selectedMonth);
       var result = getSheetRowsAsObjects(sheet);
       var monthRows = result.rows.map(function (row, index) {
+        applyReusableFieldAliases(row);
         row.rowIndex = index + 2;
         row.month = normalizeMonthName(sheet.getName());
         row['month'] = normalizeMonthName(sheet.getName());
@@ -1237,24 +1417,49 @@ function runDataSync(ss, dataSheet, body) {
 
   var soHdCol = colIdx['so_hd'];
   var phoneCol = colIdx['sdt'];
+  var nameCol = colIdx['Ten_khach_hang'];
+  var cifCol = colIdx['CIF_CODE'];
   var existingMap = {};
   var existingByPhone = {};
+  var existingByCif = {};
+  var existingNameCounts = {};
   var duplicateCount = 0;
   for (var i = 1; i < values.length; i++) {
     var soHd = normalizeContractKey(values[i][soHdCol]);
-    if (!soHd) continue;
-    if (existingMap[soHd] !== undefined) duplicateCount += 1;
-    else existingMap[soHd] = i;
+    if (soHd) {
+      if (existingMap[soHd] !== undefined) duplicateCount += 1;
+      else existingMap[soHd] = i;
+    }
+    var existingCif = cifCol !== undefined ? normalizeContractKey(values[i][cifCol]) : '';
+    if (existingCif && existingByCif[existingCif] === undefined) {
+      existingByCif[existingCif] = i;
+    }
     var existingPhone = phoneCol !== undefined ? digitsOnly(values[i][phoneCol]) : '';
     if (existingPhone.length >= 9 && existingByPhone[existingPhone] === undefined) {
       existingByPhone[existingPhone] = i;
     }
+    var existingName = nameCol !== undefined ? normalizeCustomerName(values[i][nameCol]) : '';
+    if (existingName) {
+      existingNameCounts[existingName] = (existingNameCounts[existingName] || 0) + 1;
+    }
   }
+  var existingByName = {};
+  Object.keys(existingNameCounts).forEach(function (name) {
+    if (existingNameCounts[name] === 1) {
+      for (var rowIdx = 1; rowIdx < values.length; rowIdx++) {
+        if (nameCol !== undefined && normalizeCustomerName(values[rowIdx][nameCol]) === name) {
+          existingByName[name] = rowIdx;
+          break;
+        }
+      }
+    }
+  });
 
   var updatedAt = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd HH:mm:ss');
   var added = 0;
   var updated = 0;
   var skipped = 0;
+  var ambiguous = 0;
   var outdated = 0;
   var processed = 0;
 
@@ -1268,9 +1473,17 @@ function runDataSync(ss, dataSheet, body) {
       return normalizeText(header);
     });
     var monthLower = {};
+    var monthNormIndex = {};
+    var monthNormPositions = {};
     monthHeaders.forEach(function (header, idx) {
       var key = header.toLowerCase();
       if (monthLower[key] === undefined) monthLower[key] = idx;
+      var norm = normalizeFieldKey(header);
+      if (norm) {
+        if (monthNormIndex[norm] === undefined) monthNormIndex[norm] = idx;
+        if (!monthNormPositions[norm]) monthNormPositions[norm] = [];
+        monthNormPositions[norm].push(idx);
+      }
     });
 
     var idxSoHd = monthHeaders.indexOf('so_hd');
@@ -1287,11 +1500,21 @@ function runDataSync(ss, dataSheet, body) {
       var rowKey = normalizeContractKey(rowSoHd);
       var monthPhoneIdx = monthLower['sdt'];
       var rowPhoneKey = monthPhoneIdx !== undefined ? digitsOnly(row[monthPhoneIdx]) : '';
+      var monthNameIdx = monthLower['ten_khach_hang'];
+      var rowNameKey = monthNameIdx !== undefined ? normalizeCustomerName(row[monthNameIdx]) : '';
+      var monthCifIdx = findMonthSyncReusableIndex(monthLower, monthNormIndex, monthNormPositions, 'CIF_CODE');
+      var rowCifKey = monthCifIdx !== undefined ? normalizeContractKey(row[monthCifIdx]) : '';
       var dataIdx = rowKey ? existingMap[rowKey] : undefined;
+      if (dataIdx === undefined && rowCifKey) {
+        dataIdx = existingByCif[rowCifKey];
+      }
       if (dataIdx === undefined && rowPhoneKey.length >= 9) {
         dataIdx = existingByPhone[rowPhoneKey];
       }
-      if (!rowSoHd && dataIdx === undefined) {
+      if (dataIdx === undefined && rowNameKey && existingByName[rowNameKey] !== undefined) {
+        dataIdx = existingByName[rowNameKey];
+      }
+      if (!rowSoHd && !rowCifKey && dataIdx === undefined) {
         skipped += 1;
         continue;
       }
@@ -1300,10 +1523,19 @@ function runDataSync(ss, dataSheet, body) {
       var patch = {};
       REUSABLE_HEADERS.forEach(function (headerName) {
         if (headerName === 'so_hd') return;
-        var idx = monthLower[headerName.toLowerCase()];
+        var idx = findMonthSyncReusableIndex(monthLower, monthNormIndex, monthNormPositions, headerName);
         if (idx === undefined) return;
         var value = row[idx];
-        if (value === undefined || value === null || String(value).trim() === '') return;
+        if (isBlankCellValue(value) && (headerName === 'Bucket_goc' || headerName === 'Bucket_hien_tai')) {
+          var bucketIdxs = monthNormPositions['bucketphanbo'] || monthNormPositions['bucket'] || [];
+          for (var bi = 0; bi < bucketIdxs.length; bi++) {
+            if (!isBlankCellValue(row[bucketIdxs[bi]])) {
+              value = row[bucketIdxs[bi]];
+              break;
+            }
+          }
+        }
+        if (isBlankCellValue(value)) return;
         patch[headerName] = value;
       });
 
@@ -1347,6 +1579,11 @@ function runDataSync(ss, dataSheet, body) {
         if (colIdx['Updated_At'] !== undefined) values[dataIdx][colIdx['Updated_At']] = updatedAt;
         updated += 1;
       } else {
+        // Tên trùng nhiều dòng trong data: không đoán, không tạo thêm dòng trùng.
+        if (rowNameKey && (existingNameCounts[rowNameKey] || 0) > 1) {
+          ambiguous += 1;
+          continue;
+        }
         var newRow = [];
         for (var c = 0; c < headers.length; c++) newRow.push('');
         newRow[soHdCol] = rowSoHd;
@@ -1360,8 +1597,16 @@ function runDataSync(ss, dataSheet, body) {
         if (colIdx['Updated_At'] !== undefined) newRow[colIdx['Updated_At']] = updatedAt;
         values.push(newRow);
         existingMap[rowKey] = values.length - 1;
+        if (rowCifKey && existingByCif[rowCifKey] === undefined) {
+          existingByCif[rowCifKey] = values.length - 1;
+        }
         if (rowPhoneKey.length >= 9 && existingByPhone[rowPhoneKey] === undefined) {
           existingByPhone[rowPhoneKey] = values.length - 1;
+        }
+        if (rowNameKey) {
+          existingNameCounts[rowNameKey] = (existingNameCounts[rowNameKey] || 0) + 1;
+          if (existingNameCounts[rowNameKey] === 1) existingByName[rowNameKey] = values.length - 1;
+          else delete existingByName[rowNameKey];
         }
         added += 1;
       }
@@ -1372,9 +1617,12 @@ function runDataSync(ss, dataSheet, body) {
     dataSheet.getRange(1, 1, values.length, headers.length).setValues(values);
   }
 
-  var message = 'Đồng bộ xong: thêm ' + added + ', cập nhật ' + updated + ', bỏ qua ' + skipped + ' dòng thiếu so_hd.';
+  var message = 'Đồng bộ xong: thêm ' + added + ', cập nhật ' + updated + ', bỏ qua ' + skipped + ' dòng thiếu số HĐ/tên.';
+  if (ambiguous > 0) {
+    message += ' Bỏ qua ' + ambiguous + ' dòng do tên khách trùng nhiều dòng trong data.';
+  }
   if (outdated > 0) {
-    message += ' Bỏ qua ' + outdated + ' dòng thuộc kỳ cũ hơn bản ghi hiện tại.';
+    message += ' Bù ô trống cho ' + outdated + ' dòng thuộc kỳ cũ hơn bản ghi hiện tại.';
   }
   if (duplicateCount > 0) {
     message += ' Cảnh báo: data đang có ' + duplicateCount + ' dòng so_hd trùng, cần dọn thủ công.';
@@ -1387,6 +1635,7 @@ function runDataSync(ss, dataSheet, body) {
     added: added,
     updated: updated,
     skipped: skipped,
+    ambiguous: ambiguous,
     outdated: outdated,
     duplicates: duplicateCount,
     processed: processed,
@@ -1504,12 +1753,15 @@ function doPost(e) {
         var soHdCol = findHeaderIndex(headers, 'so_hd');
         var phoneCol = findHeaderIndex(headers, 'sdt');
         var nameCol = findHeaderIndex(headers, 'Ten_khach_hang');
+        var cifCol = findHeaderIndex(headers, 'CIF_CODE');
         var rowSoHd = normalizeText(reusableValues['so_hd']);
         if (!rowSoHd && soHdCol !== -1) rowSoHd = normalizeText(monthRowValues[soHdCol]);
         var rowPhone = phoneCol !== -1 ? normalizeText(monthRowValues[phoneCol]) : '';
         var rowName = nameCol !== -1 ? normalizeText(monthRowValues[nameCol]) : '';
+        var rowCif = normalizeText(reusableValues['CIF_CODE']);
+        if (!rowCif && cifCol !== -1) rowCif = normalizeText(monthRowValues[cifCol]);
 
-        dataSync = upsertReusableToData(dataSheet, { soHd: rowSoHd, phone: rowPhone, name: rowName }, reusableValues, requestedTab);
+        dataSync = upsertReusableToData(dataSheet, { soHd: rowSoHd, cif: rowCif, phone: rowPhone, name: rowName }, reusableValues, requestedTab);
 
         // Giá trị không lưu được vào data và tab tháng cũng không có cột: báo lỗi thay vì báo thành công giả.
         if (!(dataSync && (dataSync.updated || dataSync.created))) {

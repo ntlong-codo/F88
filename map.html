@@ -464,6 +464,7 @@
             </button>
             <ul class="dropdown-menu dropdown-menu-end shadow-sm border-0">
               <li><a class="dropdown-item" href="ap.html">🏡 Ấp</a></li>
+              <li><a class="dropdown-item" href="priority.html">⭐ Ưu tiên</a></li>
               <li><a class="dropdown-item" href="payment.html">💰 Khách nguồn</a></li>
               <li><a class="dropdown-item" href="sync.html">🔄 Đồng bộ</a></li>
               <li><button class="dropdown-item" type="button" onclick="window.F88Offline && window.F88Offline.flush()">⏳ Đồng bộ lưu tạm</button></li>
@@ -486,6 +487,10 @@
           <button id="mapPriorityActionBtn" class="btn btn-outline-primary btn-sm fw-bold" type="button" onclick="toggleMapPriorityFilter()" title="Lọc ưu tiên khách đã phân loại">
             <span class="map-action-label">⭐ Ưu tiên</span>
             <span class="d-inline d-sm-none">⭐</span>
+          </button>
+          <button id="mapTargetActionBtn" class="btn btn-outline-success btn-sm fw-bold" type="button" onclick="toggleMapTargetFilter()" title="Lọc khách cần check để đạt chỉ tiêu, gần GPS nhất trước">
+            <span class="map-action-label">🎯 Chỉ tiêu</span>
+            <span class="d-inline d-sm-none">🎯</span>
           </button>
           <button class="btn btn-outline-secondary btn-sm fw-bold" type="button" data-bs-toggle="offcanvas" data-bs-target="#mapFilterDrawer" title="Bộ lọc">
             <span class="map-action-label">⚙️ Bộ lọc</span>
@@ -555,6 +560,7 @@
       </div>
       <input class="d-none" type="checkbox" id="mapKehoachFilterToggle" onchange="toggleMapDailyPlanFilter()" />
       <input class="d-none" type="checkbox" id="mapPriorityFilterToggle" onchange="toggleMapPriorityFilter()" />
+      <input class="d-none" type="checkbox" id="mapTargetFilterToggle" onchange="toggleMapTargetFilter()" />
       <div class="mb-3">
         <label class="form-label fw-bold small">📍 Loại GPS:</label>
         <select id="mapGpsType" class="form-select fw-bold text-primary" onchange="filterAndRenderMap()">

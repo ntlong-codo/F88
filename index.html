@@ -378,6 +378,7 @@
             <li><h6 class="dropdown-header">Trang chính</h6></li>
             <li><a class="dropdown-item active" href="index.html" aria-current="page">📋 Danh sách</a></li>
             <li><a class="dropdown-item" href="map.html">🗺️ Bản đồ</a></li>
+            <li><a class="dropdown-item" href="priority.html">⭐ Ưu tiên</a></li>
             <li><hr class="dropdown-divider" /></li>
             <li><h6 class="dropdown-header">Dữ liệu</h6></li>
             <li><button class="dropdown-item" type="button" onclick="exportFilteredCsv()">⬇️ Xuất CSV (đang lọc)</button></li>
@@ -411,6 +412,88 @@
       </div>
     </div>
 
+    <div class="card p-2 mb-2 bg-white shadow-sm" id="targetDashboard">
+      <div class="row small fw-bold g-2 align-items-center text-center">
+        <div class="col-12 d-flex justify-content-between align-items-center">
+          <span class="text-success">🎯 Chỉ tiêu tháng</span>
+          <span id="targetDaysLeft" class="badge bg-secondary">Còn -- ngày</span>
+        </div>
+        <div class="col-6 border-end">
+          <div class="text-secondary">Độ phủ (mục tiêu 95%)</div>
+          <div><span id="targetCoveragePercent" class="text-primary fs-6">0%</span> <span class="fw-normal small text-muted">(<span id="targetCoverageCount">0/0</span>)</span></div>
+          <div id="targetCoverageNeed" class="fw-normal small text-danger">Cần thêm 0 khách</div>
+        </div>
+        <div class="col-6">
+          <div class="text-secondary">Spin (Tổng khách × 1,5)</div>
+          <div><span id="targetSpinPercent" class="text-success fs-6">0%</span> <span class="fw-normal small text-muted">(<span id="targetSpinCount">0/0</span> lượt)</span></div>
+          <div id="targetSpinNeed" class="fw-normal small text-danger">Cần thêm 0 lượt</div>
+        </div>
+        <div class="col-12 border-top pt-1">
+          <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+            <span class="fw-bold text-dark">🏆 Tổng chỉ tiêu: <span id="targetTotalPercent" class="text-primary fs-6">0%</span></span>
+            <span id="targetCoveragePhase" class="badge bg-warning text-dark">Ưu tiên độ phủ</span>
+          </div>
+          <div class="progress mt-1" style="height: 8px;">
+            <div id="targetTotalProgress" class="progress-bar bg-primary" role="progressbar" style="width: 0%"></div>
+          </div>
+          <div class="fw-normal small text-secondary mt-1">
+            Độ phủ (50%): <span id="targetCoverageWeighted" class="fw-bold text-primary">0/50%</span> •
+            Spin (50%): <span id="targetSpinWeighted" class="fw-bold text-success">0/50%</span>
+          </div>
+        </div>
+        <div class="col-12 border-top pt-1 fw-normal small">
+          TB/ngày: <span id="targetCoveragePerDay" class="fw-bold text-primary">0</span> khách mới đạt độ phủ • <span id="targetSpinPerDay" class="fw-bold text-success">0</span> lượt check đạt spin
+        </div>
+        <div class="col-12 border-top pt-2">
+          <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+            <span class="fw-bold text-danger">💰 KPI thu tiền tháng</span>
+            <button class="btn btn-sm btn-outline-secondary py-0 px-2" type="button" onclick="toggleKpiConfig()">⚙️ Cài đặt KPI</button>
+          </div>
+          <div id="kpiConfigBox" class="d-none mt-2 text-start p-2 bg-light border rounded">
+            <div class="row g-2 align-items-end">
+              <div class="col-6">
+                <label class="form-label small fw-bold mb-1">KPI tháng (VNĐ)</label>
+                <input id="kpiMonthlyTargetInput" type="number" min="0" step="1000000" class="form-control form-control-sm" />
+              </div>
+              <div class="col-6">
+                <label class="form-label small fw-bold mb-1">TB 3 tháng nguy cơ (VNĐ)</label>
+                <input id="kpiRiskAverageInput" type="number" min="0" step="1000000" class="form-control form-control-sm" />
+              </div>
+              <div class="col-12 d-flex gap-2">
+                <button class="btn btn-sm btn-primary fw-bold flex-fill" type="button" onclick="saveKpiSettings()">Lưu cài đặt</button>
+                <button class="btn btn-sm btn-outline-secondary" type="button" onclick="resetKpiSettings()">Mặc định (90tr / 60tr)</button>
+              </div>
+            </div>
+          </div>
+          <div class="row g-1 mt-1 fw-bold">
+            <div class="col-4 border-end">
+              <div class="text-secondary fw-normal">Đã thu kỳ này</div>
+              <div id="kpiCollected" class="text-success fs-6">0 đ</div>
+            </div>
+            <div class="col-4 border-end">
+              <div class="text-secondary fw-normal">KPI tháng</div>
+              <div id="kpiMonthlyTarget" class="text-dark fs-6">90.000.000 đ</div>
+            </div>
+            <div class="col-4">
+              <div class="text-secondary fw-normal">Còn thiếu</div>
+              <div id="kpiMissing" class="text-danger fs-6">0 đ</div>
+            </div>
+          </div>
+          <div class="progress mt-2" style="height: 8px;">
+            <div id="kpiMoneyProgress" class="progress-bar bg-success" role="progressbar" style="width: 0%"></div>
+          </div>
+          <div class="small fw-normal mt-1">
+            Đạt KPI tháng: <span id="kpiPercent" class="fw-bold text-primary">0%</span> •
+            TB 3 tháng: <span id="kpiAvg3m" class="fw-bold">--</span>
+            (ngưỡng nguy cơ <span id="kpiRiskThreshold">60.000.000 đ</span>)
+          </div>
+          <div class="mt-1"><span id="kpiRiskBadge" class="badge bg-secondary">Chưa đủ dữ liệu 3 tháng</span></div>
+          <div id="kpiMonthsBreakdown" class="small fw-normal text-muted mt-1"></div>
+          <div id="kpiDebtSummary" class="small fw-normal text-secondary mt-1"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="compact-toolbar mb-3">
       <div class="compact-left-actions">
         <button id="gpsFilterToggleBtn" class="btn btn-outline-danger btn-sm fw-bold text-nowrap" onclick="toggleGpsFilterMode()" aria-label="Lọc GPS">
@@ -432,6 +515,10 @@
         <button id="priorityFilterToggleBtn" class="btn btn-outline-primary btn-sm fw-bold text-nowrap" type="button" onclick="togglePriorityFilterMode()" aria-label="Lọc ưu tiên khách đã phân loại">
           <span class="priority-filter-label d-none d-sm-inline">Ưu tiên</span>
           <span class="d-inline d-sm-none">⭐</span>
+        </button>
+        <button id="targetFilterToggleBtn" class="btn btn-outline-success btn-sm fw-bold text-nowrap" type="button" onclick="toggleTargetFilterMode()" aria-label="Lọc khách cần check để đạt chỉ tiêu theo GPS gần nhất">
+          <span class="target-filter-label d-none d-sm-inline">🎯 Chỉ tiêu</span>
+          <span class="d-inline d-sm-none">🎯</span>
         </button>
         <button class="btn btn-outline-primary btn-sm" type="button" data-bs-toggle="offcanvas" data-bs-target="#filterDrawer" aria-label="Bộ lọc">
           <span class="d-none d-sm-inline">⚙️ Lọc</span>

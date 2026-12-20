@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F88 - Ưu tiên</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" />
+  <style>
+    body {
+      background: #f4f6f9;
+      margin: 0;
+      padding: 8px;
+      font-size: 14px;
+    }
+    .priority-shell {
+      max-width: 1080px;
+      margin: 0 auto;
+    }
+    .priority-card {
+      background: #fff;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.05);
+    }
+    .kpi-value {
+      font-size: 1.05rem;
+      font-weight: 700;
+    }
+    .priority-item {
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: #fff;
+      margin-bottom: 8px;
+    }
+    .priority-rank {
+      min-width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 12px;
+      background: #0d6efd;
+      color: #fff;
+    }
+    .priority-item.tier-hot {
+      border-left: 4px solid #dc3545;
+    }
+    .priority-item.tier-warm {
+      border-left: 4px solid #fd7e14;
+    }
+    .priority-item.tier-normal {
+      border-left: 4px solid #0d6efd;
+    }
+    .meta-label {
+      color: #6c757d;
+      font-size: 12px;
+    }
+    .summary-box {
+      background: #f8f9fa;
+      border: 1px solid #e9ecef;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .summary-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      border: 1px solid #dee2e6;
+      background: #fff;
+      border-radius: 999px;
+      padding: 2px 8px;
+      margin: 2px 4px 2px 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="priority-shell p-1">
+    <div class="priority-card p-2 mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <h5 class="mb-0 fw-bold text-primary">⭐ Ưu tiên</h5>
+        <span id="priorityPeriodBadge" class="badge bg-primary">Kỳ: --</span>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <a href="index.html" class="btn btn-outline-primary btn-sm fw-bold">📋 Danh sách</a>
+        <a href="map.html" class="btn btn-outline-danger btn-sm fw-bold">🗺️ Bản đồ</a>
+        <button id="priorityReloadBtn" type="button" class="btn btn-success btn-sm fw-bold" onclick="reloadPriorityData()">⟳ Reload</button>
+        <button type="button" class="btn btn-outline-secondary btn-sm fw-bold" onclick="window.F88Auth.logout()">🔒 Đăng xuất</button>
+      </div>
+    </div>
+
+    <div class="priority-card p-2 mb-2">
+      <div class="row g-2 align-items-center">
+        <div class="col-12 col-md-4">
+          <label class="form-label small fw-bold text-secondary mb-1">📂 Chọn kỳ tháng</label>
+          <select id="priorityMonthSelect" class="form-select form-select-sm fw-bold text-primary" onchange="changePriorityMonth(this.value)"></select>
+        </div>
+        <div class="col-12 col-md-8">
+          <label class="form-label small fw-bold text-secondary mb-1">💰 KPI thu tiền tháng (VNĐ)</label>
+          <input id="priorityMoneyTarget" type="number" min="0" step="100000" class="form-control form-control-sm fw-bold" placeholder="Nhập chỉ tiêu thu tháng..." oninput="savePriorityMoneyTarget()" />
+        </div>
+      </div>
+      <div id="prioritySyncNote" class="small text-secondary mt-2">Đang tải dữ liệu...</div>
+    </div>
+
+    <div class="priority-card p-2 mb-2">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <span class="fw-bold text-success">🎯 Chỉ tiêu độ phủ &amp; Spin</span>
+        <span id="priorityDaysLeft" class="badge bg-secondary">Còn -- ngày</span>
+      </div>
+      <div class="row g-2 text-center small fw-bold">
+        <div class="col-6 border-end">
+          <div class="text-secondary">Độ phủ (mục tiêu 95%)</div>
+          <div><span id="priorityCoveragePercent" class="kpi-value text-primary">0%</span> <span class="fw-normal small text-muted">(<span id="priorityCoverageCount">0/0</span>)</span></div>
+          <div id="priorityCoverageNeed" class="fw-normal small text-danger">Cần thêm 0 khách</div>
+        </div>
+        <div class="col-6">
+          <div class="text-secondary">Spin (Tổng khách × 1,5)</div>
+          <div><span id="prioritySpinPercent" class="kpi-value text-success">0%</span> <span class="fw-normal small text-muted">(<span id="prioritySpinCount">0/0</span> lượt)</span></div>
+          <div id="prioritySpinNeed" class="fw-normal small text-danger">Cần thêm 0 lượt</div>
+        </div>
+        <div class="col-12 border-top pt-1">
+          <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+            <span class="fw-bold text-dark">🏆 Tổng chỉ tiêu: <span id="priorityTotalPercent" class="text-primary">0%</span></span>
+            <span id="priorityCoveragePhase" class="badge bg-warning text-dark">Ưu tiên độ phủ</span>
+          </div>
+          <div class="progress mt-1" style="height: 8px;">
+            <div id="priorityTotalProgress" class="progress-bar bg-primary" role="progressbar" style="width: 0%"></div>
+          </div>
+          <div class="fw-normal small text-secondary mt-1">
+            Độ phủ (50%): <span id="priorityCoverageWeighted" class="fw-bold text-primary">0/50%</span> •
+            Spin (50%): <span id="prioritySpinWeighted" class="fw-bold text-success">0/50%</span>
+          </div>
+        </div>
+        <div class="col-12 border-top pt-1 fw-normal small">
+          TB/ngày: <span id="priorityCoveragePerDay" class="fw-bold text-primary">0</span> khách mới đạt độ phủ • <span id="prioritySpinPerDay" class="fw-bold text-success">0</span> lượt check đạt spin
+        </div>
+      </div>
+    </div>
+
+    <div class="priority-card p-2 mb-2">
+      <div class="fw-bold text-danger mb-2">💰 KPI thu tiền tháng</div>
+      <div class="row g-2 text-center small fw-bold">
+        <div class="col-6 col-md-3">
+          <div class="summary-box">
+            <div class="meta-label">Phải thu (KPI)</div>
+            <div id="priorityMoneyTargetText" class="kpi-value text-dark">0</div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="summary-box">
+            <div class="meta-label">Đã thu</div>
+            <div id="priorityMoneyCollected" class="kpi-value text-success">0</div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="summary-box">
+            <div class="meta-label">Còn thiếu</div>
+            <div id="priorityMoneyMissing" class="kpi-value text-danger">0</div>
+          </div>
+        </div>
+        <div class="col-6 col-md-3">
+          <div class="summary-box">
+            <div class="meta-label">Đạt được</div>
+            <div id="priorityMoneyPercent" class="kpi-value text-primary">0%</div>
+          </div>
+        </div>
+      </div>
+      <div class="progress mt-2" style="height: 10px;">
+        <div id="priorityMoneyProgress" class="progress-bar bg-success" role="progressbar" style="width: 0%"></div>
+      </div>
+      <div class="small text-secondary mt-2" id="priorityMoneySubNote"></div>
+    </div>
+
+    <div class="priority-card p-2 mb-2">
+      <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+        <span class="fw-bold text-primary">📊 Phân tích tình trạng khách ưu tiên</span>
+        <label class="small fw-bold text-secondary mb-0 d-flex align-items-center gap-1">
+          <input type="checkbox" id="priorityShowSettled" onchange="renderPriorityList()" /> Hiện khách đã tất toán
+        </label>
+      </div>
+      <div id="prioritySummary" class="small"></div>
+    </div>
+
+    <div class="d-flex justify-content-between align-items-center mb-2 gap-2 flex-wrap">
+      <div class="fw-bold text-dark">📋 Danh sách ưu tiên (<span id="priorityCustomerCount">0</span>)</div>
+      <input id="prioritySearch" type="text" class="form-control form-control-sm" style="max-width: 280px;" placeholder="🔍 Tìm tên, số HĐ, ấp..." oninput="renderPriorityList()" />
+    </div>
+    <div id="priorityList">
+      <div class="text-center text-muted py-4">Đang tải dữ liệu...</div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="position-fixed top-0 end-0 p-2" style="z-index: 1080;"></div>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="auth.js"></script>
+  <script src="api.js"></script>
+  <script src="offline.js"></script>
+  <script src="priority.js"></script>
+</body>
+</html>
