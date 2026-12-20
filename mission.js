@@ -1044,7 +1044,13 @@
 
       var name = toText(getField(c, ['Ten_khach_hang'])) || 'Khách hàng';
       var noteText = toText(getField(c, ['Ghi_chu']));
-      var typeLabel = (apptTodayOrOverdue || planToday) ? '📅 Hẹn/KH hôm nay' : (apptUpcoming ? '📅 Check trước hẹn' : (isNew ? '🆕 Check mới' : '💰 Ưu tiên thu'));
+      var labelInfo = getMissionRouteLabelInfo({
+        appointmentTodayOrOverdue: apptTodayOrOverdue,
+        planToday: planToday,
+        appointmentUpcoming: apptUpcoming,
+        isNew: isNew
+      });
+      var typeLabel = labelInfo.typeLabel;
       var item = {
         customer: c,
         rowIndex: rowIndex,
@@ -1138,7 +1144,7 @@
         if (prevCoord && item.coord) distanceKm += haversineKm(prevCoord, item.coord);
         if (item.coord) prevCoord = item.coord;
         item.order = stops.length + 1;
-        item.colorClass = 'route-label-' + (stops.length % 3);
+        item.colorClass = getMissionRouteLabelInfo(item).colorClass;
         item.plannedTime = new Date(startTime.getTime() + stops.length * state.intervalMinutes * 60000);
         item.plannedText = formatTime(item.plannedTime);
         if (dateOnly(item.plannedTime).getTime() !== dateOnly(startTime).getTime()) {
@@ -1311,6 +1317,33 @@
         ['Tranh chấp / Pháp lý', '⚖️ Tranh chấp / Pháp lý'], ['Không có khả năng tài chính', '💸 Không có khả năng tài chính'], ['Thái độ chống đối', '😠 Thái độ chống đối'], ['Khác', 'Khác']
       ], toText(getField(customer, ['Ly_do_kho', 'Lý do khó', 'LyDoKho'])))
     ].join('');
+  }
+
+  function getMissionRouteLabelInfo(item) {
+    if (item.appointmentTodayOrOverdue || item.planToday) {
+      return { typeLabel: '📅 Hẹn/KH hôm nay', colorClass: 'route-label-appt', color: '#dc3545' };
+    }
+    if (item.appointmentUpcoming) {
+      return { typeLabel: '📅 Check trước hẹn', colorClass: 'route-label-upcoming', color: '#6f42c1' };
+    }
+    if (item.isNew) {
+      return { typeLabel: '🆕 Check mới', colorClass: 'route-label-new', color: '#0d6efd' };
+    }
+    return { typeLabel: '💰 Ưu tiên thu', colorClass: 'route-label-collect', color: '#198754' };
+  }
+
+  function getMissionStopColor(stop) {
+    var map = {
+      'route-label-new': '#0d6efd',
+      'route-label-collect': '#198754',
+      'route-label-appt': '#dc3545',
+      'route-label-upcoming': '#6f42c1',
+      'route-label-0': '#0d6efd',
+      'route-label-1': '#198754',
+      'route-label-2': '#fd7e14'
+    };
+    var info = getMissionRouteLabelInfo(stop);
+    return map[stop.colorClass] || info.color || '#0d6efd';
   }
 
   function getMissionNavigation(stop) {
@@ -1572,10 +1605,10 @@
       }).addTo(state.mapLayer);
       userMarker.bindPopup('<b>📍 Vị trí hiện tại</b>');
     }
-    var colors = ['#0d6efd', '#198754', '#fd7e14'];
+    var colors = ['#0d6efd', '#198754', '#dc3545'];
     stops.forEach(function (stop) {
       if (!stop.coord) return;
-      var color = colors[(stop.order - 1) % 3];
+      var color = getMissionStopColor(stop);
       var approxBorder = stop.coordApprox ? 'dashed' : 'solid';
       var icon = L.divIcon({
         className: 'route-number-marker',
