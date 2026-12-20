@@ -3258,6 +3258,7 @@ function buildCustomerCardHtml(customer, index) {
   const appointmentBadgeHtml = getAppointmentBadgeHtml(customer);
   const noteText = String(customer.Ghi_chu || customer['Ghi_chu'] || '').trim();
   const noteBadgeHtml = noteText ? `<div class="mt-1"><span class="badge bg-success-subtle text-success border border-success-subtle">📝 ${escapeHtml(noteText.length > 38 ? noteText.slice(0, 38) + '...' : noteText)}</span></div>` : '';
+  const customerPhoto = (window.F88Photos && typeof window.F88Photos.get === 'function') ? window.F88Photos.get(customer, rowIndex) : '';
   let rowClass = '';
   if (checkAo.toLowerCase().indexOf('ao') !== -1 || checkAo.toLowerCase().indexOf('áo') !== -1) rowClass = 'row-check-ao';
   if (checkGps.toLowerCase().indexOf('gps') !== -1) rowClass = 'row-check-gps';
@@ -3342,6 +3343,19 @@ function buildCustomerCardHtml(customer, index) {
               customer.WARD_HO_KHAU_AP_NEW ? `<div class="mt-1"><b class="text-dark">📍 Ấp New:</b> <span id="text_new_${rowIndex}">${escapeHtml(customer.WARD_HO_KHAU_AP_NEW)}</span><button class="btn btn-sm p-0 ms-1 text-primary" onclick="toggleEdit(${rowIndex}, 'apnew')">✏️</button><div id="box_apnew_${rowIndex}" class="d-none mt-1"><div class="input-group input-group-sm"><input type="text" id="input_apnew_${rowIndex}" class="form-control" value="${escapeHtml(customer.WARD_HO_KHAU_AP_NEW || '')}"><button class="btn btn-success" onclick="saveInlineEdit(${rowIndex}, 'WARD_HO_KHAU_AP_NEW', 'input_apnew_${rowIndex}', 'apnew')">Lưu</button><button class="btn btn-secondary" onclick="toggleEdit(${rowIndex}, 'apnew')">Hủy</button></div></div></div>` : '',
               customer.WARD_HO_KHAU_AP_OLD ? `<div class="mt-1"><b class="text-dark">📍 Ấp Old:</b> <span id="text_old_${rowIndex}">${escapeHtml(customer.WARD_HO_KHAU_AP_OLD)}</span><button class="btn btn-sm p-0 ms-1 text-primary" onclick="toggleEdit(${rowIndex}, 'apold')">✏️</button><div id="box_apold_${rowIndex}" class="d-none mt-1"><div class="input-group input-group-sm"><input type="text" id="input_apold_${rowIndex}" class="form-control" value="${escapeHtml(customer.WARD_HO_KHAU_AP_OLD || '')}"><button class="btn btn-success" onclick="saveInlineEdit(${rowIndex}, 'WARD_HO_KHAU_AP_OLD', 'input_apold_${rowIndex}', 'apold')">Lưu</button><button class="btn btn-secondary" onclick="toggleEdit(${rowIndex}, 'apold')">Hủy</button></div></div></div>` : ''
             ].filter(Boolean).join('') || '<div class="text-muted">Không có thông tin thêm</div>'}
+          </div>
+
+          <div class="sub-section mt-2">
+            <div class="small fw-bold text-secondary mb-1">📷 Ảnh nhận diện khách</div>
+            <div class="d-flex flex-wrap gap-2 align-items-start">
+              <img id="indexPhoto_${rowIndex}" src="${escapeHtml(customerPhoto || '')}" class="${customerPhoto ? '' : 'd-none'}" style="width:140px;max-height:140px;object-fit:cover;border-radius:8px;border:1px solid #dee2e6;" alt="Ảnh khách" />
+              <div id="indexPhotoEmpty_${rowIndex}" class="${customerPhoto ? 'd-none' : ''} small text-muted border rounded p-2">Chưa có ảnh</div>
+              <div class="d-flex flex-column gap-1">
+                <label class="btn btn-sm btn-outline-secondary mb-0">📷 Tải ảnh<input type="file" accept="image/*" class="d-none" onchange="handleIndexPhotoUpload(${rowIndex}, this)" /></label>
+                <button type="button" id="indexPhotoView_${rowIndex}" class="btn btn-sm btn-outline-primary ${customerPhoto ? '' : 'd-none'}" onclick="openIndexPhotoModal(${rowIndex})">🔍 Xem ảnh</button>
+                <button type="button" id="indexPhotoDelete_${rowIndex}" class="btn btn-sm btn-outline-danger ${customerPhoto ? '' : 'd-none'}" onclick="deleteIndexPhoto(${rowIndex})">🗑️ Xóa ảnh</button>
+              </div>
+            </div>
           </div>
 
           <div class="card-pay-grid mt-2">
@@ -4065,6 +4079,63 @@ async function addQuickPayment(rowIndex, amount) {
     showToast('Đã ghi nhận thu ' + formatMoneyVnd(addAmount) + '.', 'success');
   }
 }
+
+function updateIndexPhotoUi(rowIndex, hasPhoto, dataUrl) {
+  const customer = findCustomerByRowIndex(rowIndex);
+  const img = document.getElementById('indexPhoto_' + rowIndex);
+  const empty = document.getElementById('indexPhotoEmpty_' + rowIndex);
+  if (img && empty) {
+    if (hasPhoto) {
+      img.src = dataUrl || (customer && window.F88Photos ? window.F88Photos.get(customer, rowIndex) : '');
+      img.classList.remove('d-none');
+      empty.classList.add('d-none');
+    } else {
+      img.src = '';
+      img.classList.add('d-none');
+      empty.classList.remove('d-none');
+    }
+  }
+  const viewBtn = document.getElementById('indexPhotoView_' + rowIndex);
+  const delBtn = document.getElementById('indexPhotoDelete_' + rowIndex);
+  if (viewBtn) viewBtn.classList.toggle('d-none', !hasPhoto);
+  if (delBtn) delBtn.classList.toggle('d-none', !hasPhoto);
+}
+
+function handleIndexPhotoUpload(rowIndex, inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (!file) return;
+  const customer = findCustomerByRowIndex(rowIndex);
+  if (!customer || !window.F88Photos) return;
+  window.F88Photos.compressFile(file, (dataUrl) => {
+    if (!dataUrl) { showToast('Không đọc được ảnh.', 'danger'); return; }
+    if (!window.F88Photos.save(customer, rowIndex, dataUrl)) {
+      showToast('Không lưu được ảnh trên máy (bộ nhớ đầy).', 'danger');
+      return;
+    }
+    updateIndexPhotoUi(rowIndex, true, dataUrl);
+    showToast('Đã lưu ảnh nhận diện trên máy này.', 'success');
+  });
+  inputEl.value = '';
+}
+
+function openIndexPhotoModal(rowIndex) {
+  const customer = findCustomerByRowIndex(rowIndex);
+  if (!customer || !window.F88Photos) return;
+  if (!window.F88Photos.openModal(customer, rowIndex)) showToast('Khách chưa có ảnh.', 'warning');
+}
+
+function deleteIndexPhoto(rowIndex) {
+  const customer = findCustomerByRowIndex(rowIndex);
+  if (!customer || !window.F88Photos) return;
+  if (!window.confirm('Xóa ảnh nhận diện khách này trên máy?')) return;
+  window.F88Photos.remove(customer, rowIndex);
+  updateIndexPhotoUi(rowIndex, false);
+  showToast('Đã xóa ảnh khách.', 'info');
+}
+
+window.handleIndexPhotoUpload = handleIndexPhotoUpload;
+window.openIndexPhotoModal = openIndexPhotoModal;
+window.deleteIndexPhoto = deleteIndexPhoto;
 
 async function collectFullDebt(rowIndex) {
   const customer = findCustomerByRowIndex(rowIndex) || {};

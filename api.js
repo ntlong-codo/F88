@@ -684,3 +684,97 @@
     parseDate: parseDate
   };
 })();
+
+(function () {
+  var PHOTO_PREFIX = 'f88_customer_photo_';
+
+  function field(row, names) {
+    if (!row) return '';
+    for (var i = 0; i < names.length; i++) {
+      if (Object.prototype.hasOwnProperty.call(row, names[i]) && row[names[i]] != null && String(row[names[i]]).trim() !== '') return row[names[i]];
+    }
+    var lower = {};
+    Object.keys(row).forEach(function (k) { lower[String(k).toLowerCase()] = row[k]; });
+    for (var j = 0; j < names.length; j++) {
+      var v = lower[String(names[j]).toLowerCase()];
+      if (v != null && String(v).trim() !== '') return v;
+    }
+    return '';
+  }
+
+  function getKey(customer, rowIndex) {
+    var raw = String(field(customer, ['so_hd']) || field(customer, ['CIF_CODE', 'CIF']) || field(customer, ['Ten_khach_hang']) || ('row' + rowIndex)).trim();
+    return encodeURIComponent(raw.toLowerCase()).replace(/[!'()*]/g, function (c) { return '%' + c.charCodeAt(0).toString(16); });
+  }
+
+  function storageKey(customer, rowIndex) {
+    return PHOTO_PREFIX + getKey(customer, rowIndex);
+  }
+
+  function get(customer, rowIndex) {
+    try { return localStorage.getItem(storageKey(customer, rowIndex)) || ''; } catch (e) { return ''; }
+  }
+
+  function save(customer, rowIndex, dataUrl) {
+    try {
+      localStorage.setItem(storageKey(customer, rowIndex), dataUrl);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function remove(customer, rowIndex) {
+    try { localStorage.removeItem(storageKey(customer, rowIndex)); return true; } catch (e) { return false; }
+  }
+
+  function compressFile(file, callback) {
+    if (!file) { callback(''); return; }
+    var reader = new FileReader();
+    reader.onload = function () {
+      var img = new Image();
+      img.onload = function () {
+        var maxSize = 720;
+        var ratio = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
+        var canvas = document.createElement('canvas');
+        canvas.width = Math.round((img.width || 1) * ratio);
+        canvas.height = Math.round((img.height || 1) * ratio);
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        try { callback(canvas.toDataURL('image/jpeg', 0.72)); } catch (e) { callback(''); }
+      };
+      img.onerror = function () { callback(''); };
+      img.src = reader.result;
+    };
+    reader.onerror = function () { callback(''); };
+    reader.readAsDataURL(file);
+  }
+
+  function openModal(customer, rowIndex) {
+    var url = get(customer, rowIndex);
+    if (!url) return false;
+    var old = document.getElementById('f88PhotoModal');
+    if (old) old.remove();
+    var overlay = document.createElement('div');
+    overlay.id = 'f88PhotoModal';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.78);display:flex;align-items:center;justify-content:center;padding:14px;';
+    overlay.innerHTML = '<div style="max-width:min(92vw,720px);max-height:90vh;background:#0f172a;border-radius:12px;padding:10px;position:relative;">' +
+      '<button type="button" id="f88PhotoModalClose" style="position:absolute;top:6px;right:8px;z-index:2;border:0;border-radius:999px;width:32px;height:32px;font-weight:800;background:#fff;">✕</button>' +
+      '<img src="' + url + '" alt="Ảnh khách" style="display:block;max-width:100%;max-height:82vh;border-radius:8px;object-fit:contain;" />' +
+      '</div>';
+    overlay.addEventListener('click', function (event) {
+      if (event.target === overlay || event.target.id === 'f88PhotoModalClose') overlay.remove();
+    });
+    document.body.appendChild(overlay);
+    return true;
+  }
+
+  window.F88Photos = {
+    getKey: getKey,
+    get: get,
+    save: save,
+    remove: remove,
+    compressFile: compressFile,
+    openModal: openModal
+  };
+})();
