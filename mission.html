@@ -67,10 +67,14 @@
             <option value="0">Tất cả</option>
           </select>
         </div>
-        <div class="col-6 col-md-3 d-flex align-items-center">
+        <div class="col-12 col-md-3 d-flex flex-column gap-1 justify-content-center">
           <div class="form-check mb-0">
             <input class="form-check-input" type="checkbox" id="missionStartByGps" checked onchange="changeMissionSettings()" />
             <label class="form-check-label small fw-bold" for="missionStartByGps">Bắt đầu bằng GPS hiện tại</label>
+          </div>
+          <div class="form-check mb-0">
+            <input class="form-check-input" type="checkbox" id="missionIncludeUpcomingAppt" onchange="changeMissionSettings()" />
+            <label class="form-check-label small fw-bold" for="missionIncludeUpcomingAppt">Check trước ngày hẹn</label>
           </div>
         </div>
         <div class="col-12 col-md-3">

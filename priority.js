@@ -1175,6 +1175,8 @@
         getField(c, ['WARD_TAM_TRU'])
       ].filter(Boolean);
       var address = addressParts.join(' • ') || ap;
+      var noteText = String(getField(c, ['Ghi_chu']) || '').trim();
+      var noteHtml = noteText ? '<div class="small mb-1 text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '';
       var tagsHtml = item.tags.map(function (tag) {
         return '<span class="badge border ' + tag.cls + ' me-1 mb-1">' + escapeHtml(tag.text) + '</span>';
       }).join('');
@@ -1225,6 +1227,7 @@
               '<div class="small fw-bold text-success">' + (paid > 0 ? '💵 ' + escapeHtml(formatMoney(paid)) : '<span class="text-muted fw-normal">Chưa thanh toán</span>') + '</div>' +
             '</div>' +
             '<div class="small text-secondary mb-1">📍 ' + escapeHtml(address) + '</div>' +
+            noteHtml +
             extraInfoHtml +
             '<div class="mb-1">' + tagsHtml + '</div>' +
             '<div class="small text-secondary mb-1">' +

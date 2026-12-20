@@ -14,6 +14,7 @@
     intervalMinutes: 40,
     maxStops: 20,
     startByGps: true,
+    includeUpcomingAppt: false,
     startHamlet: '',
     startCommune: '',
     startLabel: '',
@@ -505,8 +506,8 @@
         info.approxNeighbor = nearest.name;
         info.approxSameCommune = sameCommuneEntries.length > 0;
         info.source = sameCommuneEntries.length
-          ? 'Ấp kế cùng xã (gần ' + nearest.name + ')'
-          : 'Ấp kế (gần ' + nearest.name + ')';
+          ? 'Ấp kế chưa GPS (cùng xã – gần ' + nearest.name + ')'
+          : 'Ấp kế chưa GPS (gần ' + nearest.name + ')';
       }
     });
   }
@@ -603,12 +604,20 @@
     var newPool = [];
     var collectPool = [];
     customers.forEach(function (item) {
-      if (item.appointmentTodayOrOverdue || item.planToday) appointments.push(item);
+      if (item.appointmentTodayOrOverdue || item.planToday || item.appointmentUpcoming) appointments.push(item);
       else if (item.isNew) newPool.push(item);
       else collectPool.push(item);
     });
     function byScore(a, b) { return b.score - a.score; }
-    appointments.sort(byScore);
+    appointments.sort(function (a, b) {
+      var aDue = (a.appointmentTodayOrOverdue || a.planToday) ? 0 : 1;
+      var bDue = (b.appointmentTodayOrOverdue || b.planToday) ? 0 : 1;
+      if (aDue !== bDue) return aDue - bDue;
+      if (a.appointmentUpcoming && b.appointmentUpcoming) {
+        return (a.appointmentDate ? a.appointmentDate.getTime() : 0) - (b.appointmentDate ? b.appointmentDate.getTime() : 0);
+      }
+      return b.score - a.score;
+    });
     newPool.sort(byScore);
     collectPool.sort(byScore);
     var result = appointments.slice();
@@ -831,12 +840,14 @@
         : { score: 0, classification: { hdScore: 0, timNhaScore: 0, doKhoScore: 0 }, flags: {} };
       var checkCount = getCustomerCheckCount(c);
       var appointment = parseDate(getField(c, ['Ngay_hen', 'NgayHen']));
-      var apptTodayOrOverdue = !!appointment && Math.round((dateOnly(appointment) - dateOnly(new Date())) / 86400000) <= 0;
+      var appointmentDiffDays = appointment ? Math.round((dateOnly(appointment) - dateOnly(new Date())) / 86400000) : null;
+      var apptTodayOrOverdue = appointment && appointmentDiffDays <= 0;
+      var apptUpcoming = !!(appointment && appointmentDiffDays > 0 && state.includeUpcomingAppt);
       var planDate = parseDate(getField(c, ['kehoachngay', 'KehoachNgay']));
       var planToday = !!(planDate && isSameToday(planDate));
       var isNew = checkCount === 0;
       var isCollect = evalResult.score >= 40 || evalResult.classification.hdScore >= 3;
-      if (!isNew && !isCollect && !apptTodayOrOverdue && !planToday) return;
+      if (!isNew && !isCollect && !apptTodayOrOverdue && !planToday && !apptUpcoming) return;
 
       var coord = loc.gpsChinh || loc.gpsApNew || loc.gpsApOld;
       var coordLabel = '';
@@ -845,15 +856,18 @@
       else if (loc.gpsApOld) coordLabel = 'GPS ấp cũ';
       if (!coord && hInfo.coord) {
         coord = hInfo.coord;
-        coordLabel = hInfo.approx ? hInfo.source : 'GPS ấp';
+        coordLabel = hInfo.approx ? 'Ấp kế chưa GPS' : 'GPS ấp';
       }
       if (!coord) coordLabel = 'Chưa có GPS';
 
       var name = toText(getField(c, ['Ten_khach_hang'])) || 'Khách hàng';
+      var noteText = toText(getField(c, ['Ghi_chu']));
+      var typeLabel = (apptTodayOrOverdue || planToday) ? '📅 Hẹn/KH hôm nay' : (apptUpcoming ? '📅 Check trước hẹn' : (isNew ? '🆕 Check mới' : '💰 Ưu tiên thu'));
       var item = {
         customer: c,
         rowIndex: rowIndex,
         name: name,
+        noteText: noteText,
         hamletKey: loc.hamletKey,
         hamletInfo: hInfo,
         loc: loc,
@@ -866,10 +880,12 @@
         isNew: isNew,
         isCollect: isCollect,
         appointmentTodayOrOverdue: apptTodayOrOverdue,
+        appointmentUpcoming: apptUpcoming,
+        appointmentDate: appointment,
+        appointmentDateText: appointment ? appointment.toLocaleDateString('vi-VN') : '',
         planToday: planToday,
-        typeLabel: (apptTodayOrOverdue || planToday) ? '📅 Hẹn/KH hôm nay' : (isNew ? '🆕 Check mới' : '💰 Ưu tiên thu')
+        typeLabel: typeLabel
       };
-      if (apptTodayOrOverdue || planToday) item.typeLabel = '📅 Hẹn/KH hôm nay';
       if (!grouped[loc.hamletKey]) grouped[loc.hamletKey] = [];
       grouped[loc.hamletKey].push(item);
     });
@@ -882,6 +898,7 @@
     state.hamletOptions = hamletOptions;
     state.waypointCatalog = buildWaypointCatalog(knownEntries, hamletOptions, hamletInfos);
     state.startByGps = !!document.getElementById('missionStartByGps')?.checked;
+    state.includeUpcomingAppt = !!document.getElementById('missionIncludeUpcomingAppt')?.checked;
     refreshMissionWaypointControls();
 
     var catalog = state.waypointCatalog || [];
@@ -934,6 +951,9 @@
       });
     });
 
+    var hamletStopCounts = {};
+    stops.forEach(function (s) { hamletStopCounts[s.hamletKey] = (hamletStopCounts[s.hamletKey] || 0) + 1; });
+    stops.forEach(function (s) { s.hamletStopCount = hamletStopCounts[s.hamletKey] || 1; });
     state.stops = stops;
     state.startTime = startTime;
     state.routeDistanceKm = distanceKm;
@@ -954,7 +974,7 @@
     setText('missionCollectCount', String(collectCount));
     setText('missionDistance', stops.length ? formatKm(state.routeDistanceKm) : '-- km');
     setText('missionApproxNote', approxCount
-      ? '⚠️ Có ' + approxCount + ' khách chưa có GPS riêng – đang dùng vị trí ấp/ấp kế gần nhất để dẫn đường (xem trong từng khách).'
+      ? '⚠️ Có ' + approxCount + ' khách chưa có GPS riêng – đang dùng Ấp kế chưa GPS (ấp gần nhất, ưu tiên cùng xã) để dẫn đường (xem trong từng khách).'
       : '');
   }
 
@@ -1087,6 +1107,10 @@
       var gpsOldText = loc.gpsApOld ? (loc.gpsApOld.lat.toFixed(6) + ', ' + loc.gpsApOld.lng.toFixed(6)) : '---';
       var destText = stop.coord ? (stop.coord.lat.toFixed(6) + ', ' + stop.coord.lng.toFixed(6)) : 'Chưa có tọa độ';
       var shortAddress = stop.hamletInfo && stop.hamletInfo.label ? stop.hamletInfo.label : '---';
+      var noteText = stop.noteText || toText(getField(c, ['Ghi_chu']));
+      var sameHamletBadge = stop.hamletStopCount > 1
+        ? '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle" title="Cùng ấp: ' + escapeHtml(shortAddress) + '">🏘️ Cùng ấp</span>'
+        : '';
       var photoEmptyCls = photo ? 'd-none' : 'route-photo-empty';
       var imgCls = photo ? 'route-photo' : 'route-photo d-none';
       var dirUrl = stop.coord ? ('https://www.google.com/maps/dir/?api=1&destination=' + stop.coord.lat + ',' + stop.coord.lng) : '#';
@@ -1096,8 +1120,15 @@
             '<span class="route-label ' + stop.colorClass + '">' + escapeHtml(stop.typeLabel) + '</span>' +
             '<span class="fw-bold text-primary">#' + stop.order + '</span>' +
             '<div class="flex-grow-1 min-w-0">' +
-              '<div class="fw-bold text-primary text-truncate">' + escapeHtml(stop.name) + '</div>' +
+              '<div class="d-flex align-items-center gap-1 flex-wrap">' +
+                '<span class="fw-bold text-primary text-truncate">' + escapeHtml(stop.name) + '</span>' +
+                (stop.hamletStopCount > 1 ? sameHamletBadge : '') +
+              '</div>' +
               '<div class="small text-secondary text-truncate">📍 ' + escapeHtml(shortAddress) + '</div>' +
+              '<div class="small text-secondary d-flex gap-2 flex-wrap">' +
+                '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + stop.checkCount + ' lần check</span>' +
+                (noteText ? '<span class="text-truncate" style="max-width:280px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
+              '</div>' +
             '</div>' +
             '<span class="route-time">⏰ ' + escapeHtml(stop.plannedText) + '</span>' +
             '<span class="priority-chevron text-muted small">' + (isOpen ? '▴' : '▾') + '</span>' +
@@ -1118,9 +1149,11 @@
                 '<div class="route-gps-line mb-1"><b>🛰️ GPS chính:</b> ' + escapeHtml(gpsChinhText) + ' • <b>GPS ấp mới:</b> ' + escapeHtml(gpsNewText) + ' • <b>GPS ấp cũ:</b> ' + escapeHtml(gpsOldText) + '</div>' +
                 '<div class="route-gps-line mb-1"><b>🧭 Điểm đến tuyến:</b> ' + escapeHtml(destText) +
                   ' <span class="badge ' + (stop.coordApprox ? 'bg-warning text-dark' : 'bg-success-subtle text-success-emphasis border border-success-subtle') + '">' + escapeHtml(stop.coordLabel || 'Chưa có GPS') + '</span>' +
-                  (stop.hamletInfo && stop.hamletInfo.approx ? ' <span class="badge bg-warning text-dark">Ấp kế (gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') + ')</span>' : '') +
+                  (stop.hamletInfo && stop.hamletInfo.approx ? ' <span class="small text-warning-emphasis">gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') + (stop.hamletInfo.approxSameCommune ? ' (cùng xã)' : '') + '</span>' : '') +
                 '</div>' +
-                '<div class="small text-secondary mb-2">Điểm ưu tiên: <b>' + stop.score + '</b> • Check trong kỳ: <b>' + stop.checkCount + ' lần</b> • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b></div>' +
+                (noteText ? '<div class="small mb-1 text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '') +
+                '<div class="small text-secondary mb-2">Điểm ưu tiên: <b>' + stop.score + '</b> • Check trong kỳ: <b>' + stop.checkCount + ' lần</b> • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
+                  (stop.appointmentUpcoming && stop.appointmentDateText ? ' • <span class="text-warning-emphasis fw-bold">📅 Check trước hẹn ' + escapeHtml(stop.appointmentDateText) + '</span>' : '') + '</div>' +
                 '<div class="d-flex gap-1 flex-wrap mb-2">' +
                   '<button type="button" class="btn btn-sm btn-success fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'check\')">✅ Card Check</button>' +
                   '<button type="button" class="btn btn-sm btn-outline-warning fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'classify\')">🏷️ Phân loại</button>' +
@@ -1179,7 +1212,7 @@
           '<div class="fw-bold text-primary">#' + stop.order + ' • ' + escapeHtml(stop.name) + '</div>' +
           '<div>' + escapeHtml(stop.hamletInfo ? stop.hamletInfo.label : '') + '</div>' +
           '<div>⏰ ' + escapeHtml(stop.plannedText) + ' • ' + escapeHtml(stop.typeLabel) + '</div>' +
-          '<div>🧭 ' + escapeHtml(stop.coordLabel || 'GPS') + (stop.coordApprox ? ' (ấp kế)' : '') + '</div>' +
+          '<div>🧭 ' + escapeHtml(stop.coordLabel || 'GPS') + (stop.hamletInfo && stop.hamletInfo.approx ? ' • gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') : '') + '</div>' +
         '</div>'
       );
       latlngs.push([stop.coord.lat, stop.coord.lng]);
@@ -1364,6 +1397,7 @@
     state.intervalMinutes = Number(document.getElementById('missionIntervalSelect')?.value || 40) || 40;
     state.maxStops = Number(document.getElementById('missionMaxStops')?.value || 0) || 0;
     state.startByGps = !!document.getElementById('missionStartByGps')?.checked;
+    state.includeUpcomingAppt = !!document.getElementById('missionIncludeUpcomingAppt')?.checked;
     state.expandedRow = null;
     state.startTime = null;
     buildMission();
