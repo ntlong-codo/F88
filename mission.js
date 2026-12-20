@@ -831,98 +831,156 @@
     return result;
   }
 
-  function nearestNeighborKeys(keys, coordsByKey, startPoint) {
+  function nearestNeighborKeysWeighted(keys, coordsByKey, grouped, startPoint) {
     var remaining = keys.slice();
     var result = [];
     var current = startPoint || null;
     while (remaining.length) {
       var bestIdx = -1;
-      var bestDist = Infinity;
+      var bestCost = Infinity;
       for (var i = 0; i < remaining.length; i++) {
-        var coord = coordsByKey[remaining[i]];
+        var k = remaining[i];
+        var coord = coordsByKey[k];
         var dist = (coord && current) ? haversineKm(current, coord) : (coord ? 0 : 1e9);
-        if (dist < bestDist) { bestDist = dist; bestIdx = i; }
+        var items = grouped[k] || [];
+        var maxScore = 0;
+        var hasNew = false;
+        var hasExtra = false;
+        for (var j = 0; j < items.length; j++) {
+          var it = items[j];
+          var sc = Number(it.routeScore != null ? it.routeScore : it.score) || 0;
+          if (sc > maxScore) maxScore = sc;
+          if (it.isNew) hasNew = true;
+          else if (it.isCheckExtra) hasExtra = true;
+        }
+        // Khoảng cách là chính; cộng nhẹ ưu thế cho độ phủ mới và điểm ưu tiên.
+        var boost = 1 + Math.min(0.3, maxScore / 400) + (hasNew ? 0.15 : (hasExtra ? 0.08 : 0));
+        var cost = dist / boost;
+        if (cost < bestCost - 1e-9) {
+          bestCost = cost;
+          bestIdx = i;
+        }
       }
       if (bestIdx < 0) bestIdx = 0;
-      var key = remaining.splice(bestIdx, 1)[0];
-      result.push(key);
-      if (coordsByKey[key]) current = coordsByKey[key];
+      var pick = remaining.splice(bestIdx, 1)[0];
+      result.push(pick);
+      if (coordsByKey[pick]) current = coordsByKey[pick];
     }
     return result;
   }
 
-  // Chia đều ấp/khách theo các mốc được chọn (đầu, giữa trưa, kết thúc) rồi xếp gần nhau trong từng nhóm.
+  function projectProgressOnPolyline(coord, polyPoints) {
+    if (!coord || !polyPoints || polyPoints.length < 2) return 0;
+    var lat0 = polyPoints[0].lat * Math.PI / 180;
+    var cosLat = Math.cos(lat0);
+    function toXY(p) { return { x: p.lng * cosLat * 111.32, y: p.lat * 110.574 }; }
+    var pts = polyPoints.map(toXY);
+    var c = toXY(coord);
+    var total = 0;
+    for (var t = 0; t < pts.length - 1; t++) {
+      var ddx = pts[t + 1].x - pts[t].x;
+      var ddy = pts[t + 1].y - pts[t].y;
+      total += Math.sqrt(ddx * ddx + ddy * ddy);
+    }
+    if (total <= 0) return 0;
+    var bestDist = Infinity;
+    var bestS = 0;
+    var cum = 0;
+    for (var i = 0; i < pts.length - 1; i++) {
+      var a = pts[i];
+      var b = pts[i + 1];
+      var dx = b.x - a.x;
+      var dy = b.y - a.y;
+      var len2 = dx * dx + dy * dy;
+      var len = Math.sqrt(len2);
+      var u = len2 > 0 ? ((c.x - a.x) * dx + (c.y - a.y) * dy) / len2 : 0;
+      u = Math.max(0, Math.min(1, u));
+      var px = a.x + u * dx;
+      var py = a.y + u * dy;
+      var dist = Math.sqrt((c.x - px) * (c.x - px) + (c.y - py) * (c.y - py));
+      if (dist < bestDist) { bestDist = dist; bestS = cum + u * len; }
+      cum += len;
+    }
+    return Math.max(0, Math.min(1, bestS / total));
+  }
+
+  // Chia tuyến theo tiến độ dọc đường qua các mốc 1 -> 2 -> 3 (đầu -> giữa trưa -> kết thúc).
+  // Khách/ấp được chia thành các đoạn liên tiếp gần bằng nhau, trong mỗi đoạn đi gần nhất trước.
   function buildAnchoredKeyGroups(hamletOptions, grouped, coordsByKey, anchors, startPoint) {
     var keys = hamletOptions.map(function (h) { return h.key; }).filter(function (k) {
       return grouped[k] && grouped[k].length;
     });
-    var groups = anchors.map(function (a) {
-      return { anchor: a, keys: [], count: 0, hasAnchorKey: false };
+    var kCount = anchors.length;
+    if (!kCount || !keys.length) return [{ anchor: null, keys: keys.slice() }];
+    var polyPoints = [];
+    if (startPoint) polyPoints.push(startPoint);
+    anchors.forEach(function (a) {
+      if (a.type !== 'start' && a.coord) polyPoints.push(a.coord);
     });
-    var remainingKeys = [];
-    keys.forEach(function (k) {
-      var owner = groups.find(function (g) { return g.anchor.key === k; });
-      if (owner) {
-        owner.keys.push(k);
-        owner.count += grouped[k].length;
-        owner.hasAnchorKey = true;
-      } else {
-        remainingKeys.push(k);
-      }
-    });
-    var total = keys.reduce(function (s, k) { return s + grouped[k].length; }, 0);
-    var target = groups.length ? total / groups.length : total;
-    remainingKeys.sort(function (a, b) { return grouped[b].length - grouped[a].length; });
-    remainingKeys.forEach(function (k) {
-      var coord = coordsByKey[k];
-      var ranked = groups.map(function (g, idx) {
-        var anchorCoord = g.anchor.coord || (idx === 0 ? startPoint : null);
-        var d = (coord && anchorCoord) ? haversineKm(anchorCoord, coord) : 0;
-        return { g: g, idx: idx, d: d };
-      }).sort(function (a, b) { return (a.d - b.d) || (a.idx - b.idx); });
-      var chosen = ranked.find(function (r) {
-        return r.g.count + grouped[k].length <= Math.ceil(target);
-      });
-      if (!chosen) {
-        chosen = ranked.slice().sort(function (a, b) {
-          return (a.g.count - b.g.count) || (a.d - b.d) || (a.idx - b.idx);
-        })[0];
-      }
-      chosen.g.keys.push(k);
-      chosen.g.count += grouped[k].length;
+    var filteredPoly = [];
+    polyPoints.forEach(function (p) {
+      var last = filteredPoly[filteredPoly.length - 1];
+      if (!last || last.lat !== p.lat || last.lng !== p.lng) filteredPoly.push(p);
     });
 
-    var orderedGroups = [];
-    var currentPoint = startPoint;
-    groups.forEach(function (g) {
-      var anchor = g.anchor;
-      var anchorKey = anchor.key;
-      var hasAnchorKey = g.keys.indexOf(anchorKey) !== -1;
-      var otherKeys = g.keys.filter(function (k) { return k !== anchorKey; });
-      var startCoord = (anchor.type === 'start' && coordsByKey[anchorKey]) ? coordsByKey[anchorKey] : currentPoint;
-      var orderedOthers = nearestNeighborKeys(otherKeys, coordsByKey, startCoord);
-      var orderedKeys;
-      if (anchor.type === 'start') {
-        orderedKeys = (hasAnchorKey ? [anchorKey] : []).concat(orderedOthers);
-      } else if (anchor.type === 'end') {
-        orderedKeys = orderedOthers.concat(hasAnchorKey ? [anchorKey] : []);
-      } else {
-        orderedKeys = orderedOthers.slice();
-        if (hasAnchorKey) {
-          var half = Math.ceil(g.count / 2);
-          var acc = 0;
-          var insertAt = orderedKeys.length;
-          for (var i = 0; i < orderedKeys.length; i++) {
-            acc += grouped[orderedKeys[i]].length;
-            if (acc >= half) { insertAt = i; break; }
-          }
-          orderedKeys.splice(insertAt, 0, anchorKey);
+    var progress = {};
+    keys.forEach(function (k) {
+      var coord = coordsByKey[k];
+      progress[k] = coord ? projectProgressOnPolyline(coord, filteredPoly) : 0;
+    });
+    anchors.forEach(function (a) {
+      if (!Object.prototype.hasOwnProperty.call(progress, a.key)) return;
+      if (a.type === 'start') progress[a.key] = -1;
+      else if (a.type === 'end') progress[a.key] = 2;
+    });
+    var sortedKeys = keys.slice().sort(function (a, b) {
+      if (progress[a] !== progress[b]) return progress[a] - progress[b];
+      return String(a).localeCompare(String(b));
+    });
+
+    var total = keys.reduce(function (s, k) { return s + grouped[k].length; }, 0);
+    var target = total / kCount;
+    var chunks = [];
+    for (var ci = 0; ci < kCount; ci++) chunks.push([]);
+    if (sortedKeys.length <= kCount) {
+      sortedKeys.forEach(function (key, idx) { chunks[idx].push(key); });
+    } else {
+      var pos = 0;
+      for (var c = 0; c < kCount; c++) {
+        var remainingChunks = kCount - c;
+        if (remainingChunks === 1) {
+          while (pos < sortedKeys.length) chunks[c].push(sortedKeys[pos++]);
+          break;
+        }
+        var chunkCount = 0;
+        while (pos < sortedKeys.length && (sortedKeys.length - pos) > (remainingChunks - 1)) {
+          if (chunks[c].length > 0 && chunkCount >= target) break;
+          var key = sortedKeys[pos++];
+          chunks[c].push(key);
+          chunkCount += grouped[key].length;
         }
       }
-      var lastKey = orderedKeys[orderedKeys.length - 1];
+    }
+
+    var anchorTypeByKey = {};
+    anchors.forEach(function (a) { anchorTypeByKey[a.key] = a.type; });
+    var orderedGroups = [];
+    var currentPoint = startPoint;
+    chunks.forEach(function (chunkKeys) {
+      if (!chunkKeys.length) return;
+      var startAnchorKey = chunkKeys.find(function (k) { return anchorTypeByKey[k] === 'start'; }) || '';
+      var endAnchorKey = chunkKeys.find(function (k) { return anchorTypeByKey[k] === 'end'; }) || '';
+      var middleKeys = chunkKeys.filter(function (k) { return k !== startAnchorKey && k !== endAnchorKey; });
+      var ordered = [];
+      if (startAnchorKey) {
+        ordered.push(startAnchorKey);
+        if (coordsByKey[startAnchorKey]) currentPoint = coordsByKey[startAnchorKey];
+      }
+      ordered = ordered.concat(nearestNeighborKeysWeighted(middleKeys, coordsByKey, grouped, currentPoint));
+      if (endAnchorKey) ordered.push(endAnchorKey);
+      var lastKey = ordered[ordered.length - 1];
       if (lastKey && coordsByKey[lastKey]) currentPoint = coordsByKey[lastKey];
-      else if (anchor.coord) currentPoint = anchor.coord;
-      orderedGroups.push({ anchor: anchor, keys: orderedKeys, count: g.count });
+      orderedGroups.push({ anchor: null, keys: ordered });
     });
     return orderedGroups;
   }
@@ -1377,32 +1435,37 @@
     }
     var startTime = state.startTime;
 
+    var anchorTypeByKey = {};
+    anchors.forEach(function (a) { anchorTypeByKey[a.key] = a.type; });
+
     function makeGroupItems(group) {
       var items = [];
       (group.keys || []).forEach(function (key) {
         var list = interleaveCustomers(grouped[key] || []);
+        var anchorType = anchorTypeByKey[key] || '';
         list.forEach(function (item) {
-          if (group.anchor && key === group.anchor.key) item._anchorCriterion = group.anchor.type;
+          if (anchorType) item._anchorCriterion = anchorType;
           items.push(item);
         });
       });
       return items;
     }
-    function trimGroupItems(items, quota, anchorType) {
+    function trimGroupItems(items, quota) {
       if (quota <= 0) return [];
       if (items.length <= quota) return items.slice();
       var selected = items.slice(0, quota);
-      if (anchorType) {
+      ['start', 'midday', 'end'].forEach(function (type) {
+        var already = selected.some(function (it) { return it._anchorCriterion === type; });
+        if (already) return;
         var anchorItem = null;
         for (var i = 0; i < items.length; i++) {
-          if (items[i]._anchorCriterion === anchorType) { anchorItem = items[i]; break; }
+          if (items[i]._anchorCriterion === type) { anchorItem = items[i]; break; }
         }
-        if (anchorItem && selected.indexOf(anchorItem) === -1) {
-          if (anchorType === 'end') selected[selected.length - 1] = anchorItem;
-          else if (anchorType === 'start') selected[0] = anchorItem;
-          else selected[Math.floor(selected.length / 2)] = anchorItem;
-        }
-      }
+        if (!anchorItem) return;
+        if (type === 'end') selected[selected.length - 1] = anchorItem;
+        else if (type === 'start') selected[0] = anchorItem;
+        else selected[Math.floor(selected.length / 2)] = anchorItem;
+      });
       return selected;
     }
 
@@ -1429,13 +1492,13 @@
             if (!progressed) break;
           }
           groupsItems.forEach(function (g, gi) {
-            g.items = trimGroupItems(g.items, quotas[gi], g.anchor ? g.anchor.type : '');
+            g.items = trimGroupItems(g.items, quotas[gi]);
           });
         }
       }
     } else {
       var routeKeys = hamletOptions.map(function (h) { return h.key; });
-      var hamletOrder = orderHamlets(routeKeys, coordsByKey, startPoint, startKey, '', '');
+      var hamletOrder = nearestNeighborKeysWeighted(routeKeys, coordsByKey, grouped, startPoint);
       // Không để ấp chưa có GPS (ước lượng theo trung tâm xã) đứng đầu tuyến nếu còn ấp có GPS thật.
       if (hamletOrder.length > 1) {
         var firstHamletInfo = hamletInfos[hamletOrder[0]];
