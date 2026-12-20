@@ -1534,17 +1534,22 @@ function getMapPriorityExtraScore(customer) {
   const dueDays = Number(String(getObjectValueByAnyKey(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust']) || '').replace(/[^\d.-]/g, '')) || 0;
   if (dueDays > 0 && dueDays <= 120) score += 2;
   else if (dueDays > 120 && dueDays <= 150) score += 1;
-  const debt = Number(String(getObjectValueByAnyKey(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no']) || '').replace(/[^\d.-]/g, '')) || 0;
-  const rec = Number(String(getObjectValueByAnyKey(customer, ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)']) || '').replace(/[^\d.-]/g, '')) || 0;
-  const ratio = (debt + rec) > 0 ? rec / (debt + rec) : 0;
+  const debtRaw = getObjectValueByAnyKey(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no']);
+  const recRaw = getObjectValueByAnyKey(customer, ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)']);
+  const hasDebtData = String(debtRaw == null ? '' : debtRaw).trim() !== '';
+  const hasRecoveryData = String(recRaw == null ? '' : recRaw).trim() !== '';
+  const debt = hasDebtData ? (Number(String(debtRaw).replace(/[^\d.-]/g, '')) || 0) : 0;
+  const rec = hasRecoveryData ? (Number(String(recRaw).replace(/[^\d.-]/g, '')) || 0) : 0;
+  const ratio = (hasDebtData && hasRecoveryData && (debt + rec) > 0) ? rec / (debt + rec) : null;
   const ppRaw = getObjectValueByAnyKey(customer, ['So_ky_da_dong']);
   const paidPeriods = ppRaw === '' ? null : (Number(ppRaw) || 0);
   const low = paidPeriods !== null && paidPeriods <= 2;
   if (low) {
-    if (ratio < 0.2) score -= 25;
+    if (ratio === null) score -= 15;
+    else if (ratio < 0.2) score -= 25;
     else if (ratio >= 0.4) score -= 8;
     else score -= 15;
-  } else if (debt > 0 && ratio >= 0.4) {
+  } else if (ratio !== null && debt > 0 && ratio >= 0.4) {
     score += 3;
   }
   return score;
@@ -1562,6 +1567,7 @@ function applyMapPaymentPeriods() {
   const byCif = data.byCif || {};
   const byName = data.byName || {};
   rows.forEach((customer) => {
+    delete customer.So_ky_da_dong;
     const contract = String(getObjectValueByAnyKey(customer, ['so_hd', 'sohd']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const cif = String(getObjectValueByAnyKey(customer, ['CIF_CODE', 'CIF', 'Ma_CIF']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     const name = normalizeMapMatchText(getObjectValueByAnyKey(customer, ['Ten_khach_hang']));
@@ -1569,7 +1575,8 @@ function applyMapPaymentPeriods() {
     if (contract && byContract[contract] !== undefined) count = byContract[contract];
     else if (cif && byCif[cif] !== undefined) count = byCif[cif];
     else if (name && byName[name] !== undefined) count = byName[name];
-    customer.So_ky_da_dong = count === null ? 0 : count;
+    // Thiếu dữ liệu kỳ đã đóng thì bỏ qua quy tắc ưu tiên đó, không mặc định 0.
+    if (count !== null) customer.So_ky_da_dong = count;
   });
 }
 

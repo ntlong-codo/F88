@@ -1778,16 +1778,22 @@ function getCustomerPaidPeriods(customer) {
 }
 
 function getCustomerPaymentInsight(customer) {
-  const debt = getCustomerPrincipalDebt(customer);
-  const profile = getCustomerProfileInfo(customer);
-  const totalRecovery = profile.totalRecovery;
-  const original = debt + totalRecovery;
-  const recoveryRatio = original > 0 ? totalRecovery / original : 0;
+  const debtRaw = getCustomerFieldValue(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc', 'Du no goc']);
+  const recoveryRaw = getCustomerFieldValue(customer, [
+    'TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan', 'Tổng tiền đã thanh toán'
+  ]);
+  const hasDebtData = String(debtRaw == null ? '' : debtRaw).trim() !== '';
+  const hasRecoveryData = String(recoveryRaw == null ? '' : recoveryRaw).trim() !== '';
+  const debt = hasDebtData ? parseMoneyValue(debtRaw) : 0;
+  const totalRecovery = hasRecoveryData ? parseMoneyValue(recoveryRaw) : 0;
+  const original = hasDebtData && hasRecoveryData ? debt + totalRecovery : 0;
+  const recoveryRatio = original > 0 ? totalRecovery / original : null;
   const paidPeriods = getCustomerPaidPeriods(customer);
   const isLowPriority = paidPeriods !== null && paidPeriods <= 2;
+  const canPredict = hasDebtData && hasRecoveryData && debt > 0;
   let intentKey = 'unknown';
   let intentLabel = '';
-  if (debt > 0) {
+  if (canPredict) {
     if (isLowPriority && recoveryRatio < 0.2) {
       intentKey = 'bad_intent';
       intentLabel = '⚠️ Nghi vay để giựt';
@@ -1801,11 +1807,14 @@ function getCustomerPaymentInsight(customer) {
       intentKey = 'normal';
       intentLabel = '⏳ Đang trả bình thường';
     }
-  } else if (totalRecovery > 0) {
+  } else if (isLowPriority) {
+    intentKey = 'low_priority';
+    intentLabel = '⬇️ Đóng ≤2 kỳ – ưu tiên thấp';
+  } else if (hasDebtData && debt === 0 && hasRecoveryData && totalRecovery > 0) {
     intentKey = 'paid_off';
     intentLabel = '✅ Đã trả xong';
   }
-  return { debt, totalRecovery, original, recoveryRatio, paidPeriods, isLowPriority, intentKey, intentLabel };
+  return { debt, hasDebtData, hasRecoveryData, totalRecovery, original, recoveryRatio, paidPeriods, isLowPriority, intentKey, intentLabel };
 }
 
 function getCustomerStatusAssessment(customer) {
@@ -1846,6 +1855,7 @@ function applyPaymentPeriodsToRows(rows, periodsData) {
   const byCif = periodsData.byCif || {};
   const byName = periodsData.byName || {};
   rows.forEach((customer) => {
+    delete customer.So_ky_da_dong;
     const contract = normalizeMatchContractKey(getCustomerFieldValue(customer, ['so_hd', 'sohd']));
     const cif = normalizeMatchContractKey(getCustomerFieldValue(customer, ['CIF_CODE', 'CIF', 'Ma_CIF']));
     const name = normalizeMatchNameText(getCustomerFieldValue(customer, ['Ten_khach_hang']));
@@ -1853,7 +1863,8 @@ function applyPaymentPeriodsToRows(rows, periodsData) {
     if (contract && byContract[contract] !== undefined) count = byContract[contract];
     else if (cif && byCif[cif] !== undefined) count = byCif[cif];
     else if (name && byName[name] !== undefined) count = byName[name];
-    customer.So_ky_da_dong = count === null ? 0 : count;
+    // Không có dữ liệu kỳ đã đóng thì để trống (bỏ khỏi tính ưu tiên), không mặc định 0.
+    if (count !== null) customer.So_ky_da_dong = count;
   });
 }
 
@@ -3290,7 +3301,7 @@ function buildCustomerCardHtml(customer, index) {
   const assessment = getCustomerStatusAssessment(customer);
   const interaction = getCustomerInteractionBonus(customer);
   const paidPeriodsText = insight.paidPeriods === null ? '—' : insight.paidPeriods + ' kỳ';
-  const recoveryPercent = insight.original > 0 ? (Math.round(insight.recoveryRatio * 1000) / 10) + '%' : '—';
+  const recoveryPercent = insight.recoveryRatio !== null ? (Math.round(insight.recoveryRatio * 1000) / 10) + '%' : '—';
   let intentBadgeClass = 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle';
   if (insight.intentKey === 'bad_intent') intentBadgeClass = 'bg-danger text-white border-danger';
   else if (insight.intentKey === 'struggling') intentBadgeClass = 'bg-warning-subtle text-warning-emphasis border-warning-subtle';
@@ -3310,47 +3321,25 @@ function buildCustomerCardHtml(customer, index) {
     <div class="customer-card ${rowClass}" data-customer-row="${rowIndex}">
       <div class="d-flex justify-content-between align-items-start gap-2">
         <div class="flex-grow-1 min-w-0">
-          <div class="d-flex align-items-center gap-2 mb-1">
+          <div class="d-flex align-items-center gap-2 mb-1 flex-wrap">
             <div class="fw-bold text-primary min-w-0 text-break" style="font-size: 15px; line-height: 1.3;">${escapeHtml(name)}</div>
+            ${priorityBadgeHtml}
             <button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-auto flex-shrink-0" type="button" title="Cập nhật ấp cũ / ấp mới" onclick="openCustomerApModal(${rowIndex})">🏡 Ấp</button>
           </div>
           <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
             ${checkedToday ? '<span class="badge bg-success text-white border border-success">✓ hôm nay</span>' : ''}
             <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ${checkCount} lần</span>
             ${overdueRaw > 0 ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle">⏰ ${escapeHtml(ngayQuaHan)}</span>` : '<span class="badge bg-light text-secondary border border-secondary-subtle">⏰ ---</span>'}
-            ${assessment.longContract ? '<span class="badge bg-dark text-white">⚡ HĐ &gt;1200 ngày • x2 KPI</span>' : ''}
+            ${principalDebt > 0 ? `<span class="badge bg-danger text-white">💰 ${escapeHtml(formatMoneyVnd(principalDebt))}${isMbBank ? ' MB+5%' : ''}</span>` : ''}
             ${insight.isLowPriority ? '<span class="badge bg-secondary text-white">⬇️ Ưu tiên thấp (≤2 kỳ)</span>' : ''}
             ${insight.intentLabel ? `<span class="badge border ${intentBadgeClass}">${escapeHtml(insight.intentLabel)}</span>` : ''}
-            ${priorityBadgeHtml}
           </div>
-          <div class="card-pay-grid">
-            <div class="card-pay-item"><span>💰 Dư nợ gốc</span><b class="text-danger">${principalDebt > 0 ? escapeHtml(formatMoneyVnd(principalDebt)) : '---'}${principalDebt > 0 && isMbBank ? ' (MB +5%)' : ''}</b></div>
-            <div class="card-pay-item"><span>💵 Đã thu kỳ này</span><b class="text-success">${escapeHtml(paidStr)}</b></div>
-            <div class="card-pay-item"><span>💼 Lũy kế thu / Tỷ lệ</span><b>${profile.totalRecovery > 0 ? escapeHtml(formatMoneyVnd(profile.totalRecovery)) : '---'} <span class="text-muted fw-normal">(${escapeHtml(recoveryPercent)})</span></b></div>
-            <div class="card-pay-item"><span>📅 Số kỳ đã đóng</span><b>${escapeHtml(paidPeriodsText)}</b></div>
-            <div class="card-pay-item"><span>🕒 TT gần nhất</span><b>${profile.lastPaymentDate ? escapeHtml(profile.lastPaymentDate.toLocaleDateString('vi-VN')) : '---'}</b></div>
-            <div class="card-pay-item"><span>⏳ Quá hạn / Bucket</span><b>${escapeHtml(assessment.timeBand)}${assessment.bucketBand ? ' • ' + escapeHtml(assessment.bucketBand) : ''}</b></div>
-          </div>
-          <div class="card-profile-section">
-            <div class="d-flex align-items-center gap-1 flex-wrap">
-              ${profile.noteCase ? `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">🏷️ ${escapeHtml(profile.noteCase)}</span>` : ''}
-              ${profile.lyDoKho ? `<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle">🚧 ${escapeHtml(profile.lyDoKho)}</span>` : ''}
-              ${interaction.tags.map(tag => `<span class="badge border ${tag.cls}">${escapeHtml(tag.text)}</span>`).join('')}
-              ${profile.bucket ? `<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">📦 ${escapeHtml(profile.bucket)}</span>` : ''}
-              ${profile.nguon ? `<span class="badge bg-light text-dark border">🔖 ${escapeHtml(profile.nguon)}${isMbBank ? ' • +5% tất toán' : ''}</span>` : ''}
-              ${provinceBadgeHtml || ''}
-              ${tamTruBadgeHtml || ''}
-              ${planBadgeHtml || ''}
-              ${appointmentBadgeHtml || ''}
-            </div>
-            ${categoryBadges.length ? `<div class="customer-badges mt-2">${categoryBadges.map((badge) => `<span class="customer-badge ${badge.className}">${escapeHtml(badge.label)}</span>`).join('')}</div>` : ''}
-            ${noteBadgeHtml}
-            <div class="customer-address mt-2">${escapeHtml(summaryAddress || 'Chưa có địa chỉ')}</div>
-            <div class="d-flex gap-1 mt-2 flex-wrap">
-              ${buildCallButton(customer)}
-              ${buildDirectionsButton(customer)}
-              <button class="btn btn-sm btn-outline-secondary" type="button" onclick="openCustomerHistory(${rowIndex})">🕘 Lịch sử</button>
-            </div>
+          <div class="customer-address mt-1">${escapeHtml(summaryAddress || 'Chưa có địa chỉ')}</div>
+          ${(planBadgeHtml || appointmentBadgeHtml) ? `<div class="d-flex gap-1 flex-wrap mt-1">${planBadgeHtml}${appointmentBadgeHtml}</div>` : ''}
+          <div class="d-flex gap-1 mt-2 flex-wrap">
+            ${buildCallButton(customer)}
+            ${buildDirectionsButton(customer)}
+            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="openCustomerHistory(${rowIndex})">🕘 Lịch sử</button>
           </div>
         </div>
         <div class="card-action-group">
@@ -3380,6 +3369,28 @@ function buildCustomerCardHtml(customer, index) {
             ].filter(Boolean).join('') || '<div class="text-muted">Không có thông tin thêm</div>'}
           </div>
 
+          <div class="card-pay-grid mt-2">
+            <div class="card-pay-item"><span>💰 Dư nợ gốc</span><b class="text-danger">${principalDebt > 0 ? escapeHtml(formatMoneyVnd(principalDebt)) : '---'}${principalDebt > 0 && isMbBank ? ' (MB +5%)' : ''}</b></div>
+            <div class="card-pay-item"><span>💵 Đã thu kỳ này</span><b class="text-success">${escapeHtml(paidStr)}</b></div>
+            <div class="card-pay-item"><span>💼 Lũy kế thu / Tỷ lệ</span><b>${profile.totalRecovery > 0 ? escapeHtml(formatMoneyVnd(profile.totalRecovery)) : '---'} <span class="text-muted fw-normal">(${escapeHtml(recoveryPercent)})</span></b></div>
+            <div class="card-pay-item"><span>📅 Số kỳ đã đóng</span><b>${escapeHtml(paidPeriodsText)}</b></div>
+            <div class="card-pay-item"><span>🕒 TT gần nhất</span><b>${profile.lastPaymentDate ? escapeHtml(profile.lastPaymentDate.toLocaleDateString('vi-VN')) : '---'}</b></div>
+            <div class="card-pay-item"><span>⏳ Quá hạn / Bucket</span><b>${escapeHtml(assessment.timeBand)}${assessment.bucketBand ? ' • ' + escapeHtml(assessment.bucketBand) : ''}</b></div>
+          </div>
+          <div class="card-profile-section">
+            <div class="d-flex align-items-center gap-1 flex-wrap">
+              ${profile.noteCase ? `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">🏷️ ${escapeHtml(profile.noteCase)}</span>` : ''}
+              ${profile.lyDoKho ? `<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle">🚧 ${escapeHtml(profile.lyDoKho)}</span>` : ''}
+              ${interaction.tags.map(tag => `<span class="badge border ${tag.cls}">${escapeHtml(tag.text)}</span>`).join('')}
+              ${profile.bucket ? `<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">📦 ${escapeHtml(profile.bucket)}</span>` : ''}
+              ${profile.nguon ? `<span class="badge bg-light text-dark border">🔖 ${escapeHtml(profile.nguon)}${isMbBank ? ' • +5% tất toán' : ''}</span>` : ''}
+              ${assessment.longContract ? '<span class="badge bg-dark text-white">⚡ HĐ &gt;1200 ngày • x2 KPI</span>' : ''}
+              ${provinceBadgeHtml || ''}
+              ${tamTruBadgeHtml || ''}
+            </div>
+            ${categoryBadges.length ? `<div class="customer-badges mt-2">${categoryBadges.map((badge) => `<span class="customer-badge ${badge.className}">${escapeHtml(badge.label)}</span>`).join('')}</div>` : ''}
+            ${noteBadgeHtml}
+          </div>
         </div>
       </div>
 

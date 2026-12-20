@@ -208,16 +208,23 @@
   }
 
   function getCustomerPaymentInsight(customer) {
-    var debt = parseMoney(getField(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc']));
+    var debtRaw = getField(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc']);
+    var recoveryRaw = getField(customer, [
+      'TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan', 'Tổng tiền đã thanh toán'
+    ]);
+    var hasDebtData = String(debtRaw == null ? '' : debtRaw).trim() !== '';
+    var hasRecoveryData = String(recoveryRaw == null ? '' : recoveryRaw).trim() !== '';
+    var debt = hasDebtData ? parseMoney(debtRaw) : 0;
     var profile = getProfileInfo(customer);
-    var totalRecovery = profile.totalRecovery;
-    var original = debt + totalRecovery;
-    var recoveryRatio = original > 0 ? totalRecovery / original : 0;
+    var totalRecovery = hasRecoveryData ? parseMoney(recoveryRaw) : 0;
+    var original = hasDebtData && hasRecoveryData ? debt + totalRecovery : 0;
+    var recoveryRatio = original > 0 ? totalRecovery / original : null;
     var paidPeriods = getCustomerPaidPeriods(customer);
     var isLowPriority = paidPeriods !== null && paidPeriods <= 2;
+    var canPredict = hasDebtData && hasRecoveryData && debt > 0;
     var intentKey = 'unknown';
     var intentLabel = '';
-    if (debt > 0) {
+    if (canPredict) {
       if (isLowPriority && recoveryRatio < 0.2) {
         intentKey = 'bad_intent';
         intentLabel = '⚠️ Nghi vay để giựt';
@@ -231,12 +238,17 @@
         intentKey = 'normal';
         intentLabel = '⏳ Đang trả bình thường';
       }
-    } else if (totalRecovery > 0) {
+    } else if (isLowPriority) {
+      intentKey = 'low_priority';
+      intentLabel = '⬇️ Đóng ≤2 kỳ – ưu tiên thấp';
+    } else if (hasDebtData && debt === 0 && hasRecoveryData && totalRecovery > 0) {
       intentKey = 'paid_off';
       intentLabel = '✅ Đã trả xong';
     }
     return {
       debt: debt,
+      hasDebtData: hasDebtData,
+      hasRecoveryData: hasRecoveryData,
       totalRecovery: totalRecovery,
       original: original,
       recoveryRatio: recoveryRatio,
@@ -277,6 +289,7 @@
     var byCif = periodsData.byCif || {};
     var byName = periodsData.byName || {};
     rows.forEach(function (customer) {
+      delete customer.So_ky_da_dong;
       var contract = String(getField(customer, ['so_hd', 'sohd']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       var cif = String(getField(customer, ['CIF_CODE', 'CIF', 'Ma_CIF']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       var name = String(getField(customer, ['Ten_khach_hang']) || '').trim().toLowerCase().replace(/\s+/g, ' ');
@@ -284,7 +297,8 @@
       if (contract && byContract[contract] !== undefined) count = byContract[contract];
       else if (cif && byCif[cif] !== undefined) count = byCif[cif];
       else if (name && byName[name] !== undefined) count = byName[name];
-      customer.So_ky_da_dong = count === null ? 0 : count;
+      // Thiếu dữ liệu kỳ đã đóng thì bỏ qua quy tắc ưu tiên đó, không mặc định 0.
+      if (count !== null) customer.So_ky_da_dong = count;
     });
   }
 
