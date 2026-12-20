@@ -1654,7 +1654,7 @@
                 (stop.hamletStopCount > 1 ? sameHamletBadge : '') +
                 (photo ? '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" title="Mở ảnh khách" onclick="event.stopPropagation(); openMissionPhotoModal(' + rowIndex + ')">📷</button>' : '') +
               '</div>' +
-              '<div class="small text-secondary text-truncate" title="' + escapeHtml(shortAddress) + '">📍 ' + escapeHtml(shortAddress) + '</div>' +
+              '<div class="small text-secondary text-truncate route-address-line" title="' + escapeHtml(shortAddress) + '">📍 ' + escapeHtml(shortAddress) + '</div>' +
               '<div class="small text-secondary d-flex gap-1 align-items-center flex-wrap">' +
                 '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + checkInfo.total + ' lần check</span>' +
                 (checkInfo.hasAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
