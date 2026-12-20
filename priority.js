@@ -9,7 +9,10 @@
     allData: [],
     loading: false,
     monthlyTotals: {},
-    paymentPeriodsData: null
+    paymentPeriodsData: null,
+    currentPage: 1,
+    pageSize: 20,
+    lastListSignature: ''
   };
 
   var sourceState = {
@@ -623,7 +626,16 @@
     var interaction = getInteractionBonus(customer);
     profileBoost += interaction.bonus;
 
-    var score = info.hdScore * 4 + info.timNhaScore * 3 + info.doKhoScore * 2 + dueBoost + coverageBoost + profileBoost;
+    var sharedEval = (window.F88Priority && typeof window.F88Priority.evaluate === 'function')
+      ? window.F88Priority.evaluate(customer, {
+          coverageNeeded: targetStats ? targetStats.coverageNeeded : 0,
+          spinNeeded: targetStats ? targetStats.spinNeeded : 0,
+          beforeDeadline: !!phase.beforeDeadline
+        })
+      : null;
+    var score = sharedEval
+      ? sharedEval.score
+      : (info.hdScore * 12 + info.timNhaScore * 8 + info.doKhoScore * 5);
 
     var tags = [];
     if (info.hdScore >= 4) tags.push({ text: '🔥 Sẵn sàng thu', cls: 'bg-danger-subtle text-danger-emphasis border-danger-subtle' });
@@ -664,9 +676,9 @@
     (interaction.tags || []).forEach(function (tag) { tags.push(tag); });
 
     var tier = 'tier-normal';
-    if (profile.xeStatus === 'Thấy xe ở nhà') tier = 'tier-hot';
-    else if (info.hdScore >= 4 || appointmentTodayOrOverdue || planToday) tier = 'tier-hot';
-    else if (info.hdScore === 3 || (info.timNhaScore >= 4 && info.doKhoScore >= 3) || interaction.sameProvince || interaction.sameTamTru) tier = 'tier-warm';
+    var tierLevel = sharedEval ? sharedEval.tier : (score >= 75 ? 'high' : (score >= 40 ? 'medium' : 'low'));
+    if (profile.xeStatus === 'Thấy xe ở nhà' || tierLevel === 'high') tier = 'tier-hot';
+    else if (tierLevel === 'medium') tier = 'tier-warm';
 
     return {
       customer: customer,
@@ -1082,7 +1094,6 @@
     var allCandidates = [];
     (priorityState.allData || []).forEach(function (customer) {
       var info = getCustomerStatusInfo(customer);
-      if (!info.isClassified) return;
       var evaluated = evaluatePriority(customer, stats);
       evaluated.info = info;
       allCandidates.push(evaluated);
@@ -1125,11 +1136,25 @@
     var listEl = document.getElementById('priorityList');
     if (!listEl) return;
     if (!displayList.length) {
+      priorityState.currentPage = 1;
       listEl.innerHTML = '<div class="text-center text-muted py-4">Không có khách ưu tiên phù hợp.</div>';
+      renderPriorityPagination(0);
       return;
     }
 
-    listEl.innerHTML = displayList.map(function (item) {
+    var signature = (showSettled ? '1' : '0') + '|' + keyword;
+    if (priorityState.lastListSignature !== signature) {
+      priorityState.currentPage = 1;
+      priorityState.lastListSignature = signature;
+    }
+    var pageSize = Number(priorityState.pageSize) || 20;
+    var totalPages = Math.max(1, Math.ceil(displayList.length / pageSize));
+    var currentPage = Math.min(Math.max(1, Number(priorityState.currentPage || 1)), totalPages);
+    priorityState.currentPage = currentPage;
+    var startIndex = (currentPage - 1) * pageSize;
+    var pageData = displayList.slice(startIndex, startIndex + pageSize);
+
+    listEl.innerHTML = pageData.map(function (item) {
       var c = item.customer;
       var info = item.info;
       var name = getField(c, ['Ten_khach_hang']) || 'Khách hàng';
@@ -1198,6 +1223,53 @@
           '</div>' +
         '</div>';
     }).join('');
+    renderPriorityPagination(displayList.length);
+  }
+
+  function renderPriorityPagination(totalItems) {
+    var container = document.getElementById('priorityPagination');
+    if (!container) return;
+    var pageSize = Number(priorityState.pageSize) || 20;
+    var totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+    var currentPage = Math.min(Math.max(1, Number(priorityState.currentPage || 1)), totalPages);
+    if (totalItems <= pageSize) {
+      container.innerHTML = '';
+      return;
+    }
+    var pageNumbers = [];
+    var startPage = Math.max(1, currentPage - 2);
+    var endPage = Math.min(totalPages, currentPage + 2);
+    if (startPage > 1) pageNumbers.push(1);
+    if (startPage > 2) pageNumbers.push('...');
+    for (var p = startPage; p <= endPage; p += 1) pageNumbers.push(p);
+    if (endPage < totalPages - 1) pageNumbers.push('...');
+    if (endPage < totalPages) pageNumbers.push(totalPages);
+    var pagesHtml = pageNumbers.map(function (page) {
+      if (page === '...') return '<span class="btn btn-sm btn-outline-secondary disabled">…</span>';
+      return '<button type="button" class="btn btn-sm ' + (page === currentPage ? 'btn-primary' : 'btn-outline-primary') + '" onclick="goToPriorityPage(' + page + ')">' + page + '</button>';
+    }).join('');
+    var startItem = (currentPage - 1) * pageSize + 1;
+    var endItem = Math.min(currentPage * pageSize, totalItems);
+    container.innerHTML =
+      '<div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mt-2">' +
+        '<div class="small text-muted">Hiển thị ' + startItem + '-' + endItem + ' / ' + totalItems + ' khách</div>' +
+        '<div class="btn-group btn-group-sm" role="group">' +
+          '<button type="button" class="btn btn-outline-secondary" ' + (currentPage === 1 ? 'disabled' : '') + ' onclick="goToPriorityPage(' + (currentPage - 1) + ')">‹</button>' +
+          pagesHtml +
+          '<button type="button" class="btn btn-outline-secondary" ' + (currentPage === totalPages ? 'disabled' : '') + ' onclick="goToPriorityPage(' + (currentPage + 1) + ')">›</button>' +
+        '</div>' +
+      '</div>';
+  }
+
+  function goToPriorityPage(page) {
+    priorityState.currentPage = Number(page) || 1;
+    renderPriorityList();
+    var listEl = document.getElementById('priorityList');
+    if (listEl && typeof listEl.scrollIntoView === 'function') {
+      listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
 
   function renderAll() {
@@ -1381,6 +1453,8 @@
     if (!month) return;
     sourceState.previousKey = '';
     sourceState.previousRows = null;
+    priorityState.currentPage = 1;
+    priorityState.lastListSignature = '';
     var targetInput = document.getElementById('priorityMoneyTarget');
     if (targetInput) targetInput.value = String(loadMoneyTarget(month));
     loadPriorityData(month);
@@ -1436,6 +1510,7 @@
   window.reloadPriorityData = reloadPriorityData;
   window.savePriorityMoneyTarget = savePriorityMoneyTarget;
   window.renderPriorityList = renderPriorityList;
+  window.goToPriorityPage = goToPriorityPage;
   window.renderSourceCustomerSection = renderSourceCustomerSection;
   window.togglePriorityKpiConfig = togglePriorityKpiConfig;
   window.savePriorityKpiSettings = savePriorityKpiSettings;

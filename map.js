@@ -1487,6 +1487,9 @@ function getMapInteractionBonus(customer) {
 }
 
 function getMapCustomerPriorityScore(customer) {
+  if (window.F88Priority && typeof window.F88Priority.evaluate === 'function') {
+    return window.F88Priority.evaluate(customer, window.mapState.priorityScoreContext || {}).score;
+  }
   const timNha = String(getObjectValueByAnyKey(customer, ['Trang_thai_tim_nha', 'trang_thai_tim_nha']) || '').trim();
   const hd = String(getObjectValueByAnyKey(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
   const doKho = String(getObjectValueByAnyKey(customer, ['Muc_do_kho', 'muc_do_kho']) || '').trim();
@@ -1592,12 +1595,10 @@ function loadMapPaymentPeriods() {
 }
 
 function hasMapPriorityClassification(customer) {
-  const timNha = String(getObjectValueByAnyKey(customer, ['Trang_thai_tim_nha', 'trang_thai_tim_nha']) || '').trim();
   const hd = String(getObjectValueByAnyKey(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
-  const doKho = String(getObjectValueByAnyKey(customer, ['Muc_do_kho', 'muc_do_kho']) || '').trim();
-
   if (hd === 'Đã tất toán') return false;
-  return [timNha, hd, doKho].some((value) => value && value !== 'Chưa tìm' && value !== 'Chưa biết');
+  // Khách chưa phân loại vẫn vào ưu tiên (có thể xếp trên khách bị trừ điểm).
+  return true;
 }
 
 function getMapPriorityRank(customer) {
@@ -1764,6 +1765,17 @@ function filterAndRenderMap() {
   const targetOnly = !!document.getElementById('mapTargetFilterToggle')?.checked;
   const targetStats = targetOnly ? computeMapTargetStats(window.mapState.allData || []) : null;
   const targetPhase = targetOnly ? getMapCoveragePhaseInfo(window.mapState.selectedMonth || '') : null;
+  if (priorityOnly) {
+    const prioStats = computeMapTargetStats(window.mapState.allData || []);
+    const prioPhase = getMapCoveragePhaseInfo(window.mapState.selectedMonth || '');
+    window.mapState.priorityScoreContext = {
+      coverageNeeded: prioStats.coverageNeeded,
+      spinNeeded: prioStats.spinNeeded,
+      beforeDeadline: !!prioPhase.beforeDeadline
+    };
+  } else {
+    window.mapState.priorityScoreContext = {};
+  }
 
   const filtered = window.mapState.allData.filter((customer) => {
     const checkValue = String(getObjectValueByAnyKey(customer, ['Check_GPS', 'check_gps']) || '').trim();

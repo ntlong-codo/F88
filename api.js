@@ -419,3 +419,268 @@
     }
   };
 })();
+(function () {
+  var HD_SCORES = {
+    'Ăn Giựt': 0,
+    'Mất khả năng TT': 1,
+    'Không liên lạc được/Né tránh': 1,
+    'Đang kẹt tiền': 2,
+    'Có khả năng': 3,
+    'Hẹn Thanh Toán': 4,
+    'Nhiều khả năng(Hẹn)': 5,
+    'Đã tất toán': 0
+  };
+  var TIM_NHA_SCORES = {
+    'Chưa tìm': 0,
+    'Bỏ địa phương': 1,
+    'Đã tới Ấp': 2,
+    'Có người biết': 3,
+    'Gặp người thân': 4,
+    'Gặp khách hàng': 5
+  };
+  var DO_KHO_SCORES = {
+    'Chưa biết': 0,
+    'Bạo lực': 0,
+    'Không hợp tác': 1,
+    'Khó Tính': 2,
+    'Trung lập': 3,
+    'Dễ làm việc': 4
+  };
+  var VEHICLE_SCORES = {
+    'Đã bán xe': -12,
+    'Mất xe': -6,
+    'Chưa biết': 0,
+    'Bị công an giữ xe': 0,
+    'Còn xe': 5,
+    'Thấy xe ở nhà': 20
+  };
+  var CLASSIFICATION_WEIGHTS = { hd: 12, timNha: 8, doKho: 5 };
+  var DATA_ADJUSTMENT_CAP = 25;
+
+  function getField(row, names) {
+    if (!row) return '';
+    for (var i = 0; i < names.length; i++) {
+      var key = names[i];
+      if (Object.prototype.hasOwnProperty.call(row, key) && row[key] !== undefined && row[key] !== null && String(row[key]).trim() !== '') {
+        return row[key];
+      }
+    }
+    var lower = {};
+    var keys = Object.keys(row);
+    keys.forEach(function (k) { lower[String(k).toLowerCase()] = row[k]; });
+    for (var j = 0; j < names.length; j++) {
+      var v = lower[String(names[j]).toLowerCase()];
+      if (v !== undefined && v !== null && String(v).trim() !== '') return v;
+    }
+    return '';
+  }
+
+  function toText(value) {
+    return String(value == null ? '' : value).trim();
+  }
+
+  function parseMoney(value) {
+    if (value === undefined || value === null) return 0;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+    var num = Number(String(value).replace(/[^\d-]/g, ''));
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  }
+
+  function normalizePlace(value) {
+    return String(value == null ? '' : value)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+  }
+
+  function normalizeVehicle(value) {
+    var v = toText(value);
+    if (!v) return '';
+    if (v.indexOf('thấy xe ở nhà') !== -1 || v.indexOf('xác nhận thấy xe') !== -1) return 'Thấy xe ở nhà';
+    if (v.indexOf('công an') !== -1) return 'Bị công an giữ xe';
+    if (v.indexOf('Đã bán xe') !== -1) return 'Đã bán xe';
+    if (v.indexOf('Mất xe') !== -1 || v.indexOf('Không thấy xe') !== -1) return 'Mất xe';
+    if (v.indexOf('Còn xe') !== -1 || v.indexOf('Xe đang ở nhà') !== -1) return 'Còn xe';
+    if (v.indexOf('Chưa biết') !== -1 || v.indexOf('Chưa kiểm tra') !== -1) return 'Chưa biết';
+    return v;
+  }
+
+  function parseDate(value) {
+    if (value === undefined || value === null || value === '') return null;
+    if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value;
+    var str = String(value).trim();
+    if (!str) return null;
+    var dmy = str.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+    if (dmy) return new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]));
+    var ymd = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (ymd) return new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]));
+    if (/^\d{5}(\.\d+)?$/.test(str)) {
+      var serial = Number(str);
+      if (serial >= 20000 && serial <= 80000) return new Date(Math.round((serial - 25569) * 86400000));
+    }
+    var parsed = new Date(str);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  }
+
+  function dateOnly(d) {
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  }
+
+  function evaluate(customer, options) {
+    options = options || {};
+    var timNha = toText(getField(customer, ['Trang_thai_tim_nha']));
+    var hd = toText(getField(customer, ['Trang_thai_hd']));
+    var doKho = toText(getField(customer, ['Muc_do_kho']));
+    var hdScore = HD_SCORES.hasOwnProperty(hd) ? HD_SCORES[hd] : 0;
+    var timNhaScore = TIM_NHA_SCORES.hasOwnProperty(timNha) ? TIM_NHA_SCORES[timNha] : 0;
+    var doKhoScore = DO_KHO_SCORES.hasOwnProperty(doKho) ? DO_KHO_SCORES[doKho] : 0;
+
+    // Phần điểm chính: đánh giá phân loại của người dùng (tối đa 120 điểm).
+    var baseScore = hdScore * CLASSIFICATION_WEIGHTS.hd +
+      timNhaScore * CLASSIFICATION_WEIGHTS.timNha +
+      doKhoScore * CLASSIFICATION_WEIGHTS.doKho;
+
+    var mods = {
+      appointment: 0,
+      plan: 0,
+      checkedToday: 0,
+      noteCase: 0,
+      bucket: 0,
+      lyDoKho: 0,
+      payment: 0,
+      overdue: 0,
+      coverage: 0,
+      location: 0,
+      interaction: 0,
+      vehicle: 0
+    };
+
+    var today = dateOnly(new Date());
+    var appointment = parseDate(getField(customer, ['Ngay_hen', 'NgayHen']));
+    var appointmentTodayOrOverdue = false;
+    if (appointment) {
+      var diffDays = Math.round((dateOnly(appointment) - today) / 86400000);
+      if (diffDays <= 0) {
+        mods.appointment = 12;
+        appointmentTodayOrOverdue = true;
+      } else if (diffDays <= 3) {
+        mods.appointment = 6;
+      }
+    }
+    var planDate = parseDate(getField(customer, ['kehoachngay', 'KehoachNgay']));
+    var planToday = !!(planDate && dateOnly(planDate).getTime() === today.getTime());
+    if (planToday) mods.plan = 8;
+    var checkDate = parseDate(getField(customer, ['Check_Time']));
+    var checkedToday = !!(checkDate && dateOnly(checkDate).getTime() === today.getTime());
+    if (checkedToday && !appointmentTodayOrOverdue && !planToday) mods.checkedToday = -6;
+
+    var noteCase = toText(getField(customer, ['Note_case', 'Note case', 'Ghi_chu_case']));
+    if (noteCase === 'Paid/ptp tháng trước') mods.noteCase = 5;
+    else if (noteCase === 'B3 New') mods.noteCase = 3;
+    else if (noteCase === 'Thuyên chuyển') mods.noteCase = 1;
+
+    var bucketRaw = toText(getField(customer, ['Bucket_hien_tai', 'Bucket_phan_bo (2)', 'Bucket_goc', 'Bucket_phan_bo', 'Bucket'])).toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (bucketRaw === 'B3') mods.bucket = 3;
+    else if (bucketRaw === 'B4') mods.bucket = -2;
+    else if (bucketRaw === 'B5') mods.bucket = -4;
+
+    var lyDoKho = toText(getField(customer, ['Ly_do_kho', 'Lý do khó', 'LyDoKho', 'Loai_kho']));
+    if (lyDoKho && ['Không có nhà / Địa chỉ sai', 'Tranh chấp / Pháp lý', 'Thái độ chống đối', 'Không có khả năng tài chính'].indexOf(lyDoKho) !== -1) {
+      mods.lyDoKho = -1;
+    }
+
+    // Hành vi thanh toán: chỉ áp dụng khi dữ liệu thực sự có (thiếu thì bỏ qua).
+    var debtRaw = getField(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc', 'Du no goc']);
+    var recoveryRaw = getField(customer, ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan', 'Tổng tiền đã thanh toán']);
+    var hasDebtData = toText(debtRaw) !== '';
+    var hasRecoveryData = toText(recoveryRaw) !== '';
+    var debt = hasDebtData ? parseMoney(debtRaw) : 0;
+    var totalRecovery = hasRecoveryData ? parseMoney(recoveryRaw) : 0;
+    var ratio = (hasDebtData && hasRecoveryData && (debt + totalRecovery) > 0) ? totalRecovery / (debt + totalRecovery) : null;
+    var paidPeriodsRaw = getField(customer, ['So_ky_da_dong', 'So_ky_thanh_toan', 'paid_periods']);
+    var paidPeriods = toText(paidPeriodsRaw) === '' ? null : Math.max(0, Math.floor(Number(paidPeriodsRaw) || 0));
+    var isLowPriority = paidPeriods !== null && paidPeriods <= 2;
+    var canPredict = hasDebtData && hasRecoveryData && debt > 0;
+    if (isLowPriority) {
+      if (ratio !== null && canPredict) {
+        if (ratio < 0.2) mods.payment = -15;
+        else if (ratio >= 0.4) mods.payment = -6;
+        else mods.payment = -10;
+      } else {
+        mods.payment = -10;
+      }
+    } else if (paidPeriods !== null && canPredict && ratio !== null && ratio >= 0.4) {
+      mods.payment = 2;
+    }
+
+    var dueRaw = toText(getField(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han'])).replace(/[^\d.-]/g, '');
+    var dueDays = Number(dueRaw) || 0;
+    if (dueDays > 0 && dueDays <= 120) mods.overdue = 1;
+
+    var checkRaw = toText(getField(customer, ['So_lan_check', 'solancheck']));
+    var checkCount = checkRaw === '' ? 0 : Math.max(0, Math.floor(Number(checkRaw) || 0));
+    if (checkCount === 0) {
+      var cg = toText(getField(customer, ['Check_GPS']));
+      var ca = toText(getField(customer, ['Check_Ao']));
+      if (cg || ca) checkCount = 1;
+    }
+    if (options.coverageNeeded > 0 && checkCount === 0) mods.coverage = options.beforeDeadline ? 4 : 2;
+    if (options.spinNeeded > 0 && checkCount === 1) mods.coverage += 1;
+
+    var pTam = normalizePlace(getField(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']));
+    var pHo = normalizePlace(getField(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru']));
+    var pShop = normalizePlace(getField(customer, ['PROVINCE_SHOP', 'Tinh_Shop']));
+    if (pShop && (pTam === pShop || pHo === pShop)) mods.location += 3;
+    var wardTam = normalizePlace(getField(customer, ['WARD_TAM_TRU']));
+    var wardHo = normalizePlace(getField(customer, ['WARD_HO_KHAU']));
+    if ((wardTam && wardHo && wardTam === wardHo) || (pTam && pHo && pTam === pHo)) mods.location += 2;
+
+    var hasAbility = ['Có khả năng', 'Hẹn Thanh Toán', 'Nhiều khả năng(Hẹn)'].indexOf(hd) !== -1;
+    var cooperative = ['Dễ làm việc', 'Trung lập'].indexOf(doKho) !== -1;
+    if (timNha === 'Gặp khách hàng' && hasAbility) mods.interaction += 4;
+    if (timNha === 'Gặp người thân' && cooperative && hasAbility) mods.interaction += 3;
+
+    var vehicle = normalizeVehicle(getField(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']));
+    if (vehicle && VEHICLE_SCORES.hasOwnProperty(vehicle)) mods.vehicle = VEHICLE_SCORES[vehicle];
+
+    var rawDataScore = 0;
+    Object.keys(mods).forEach(function (key) { rawDataScore += mods[key]; });
+    var dataScore = Math.max(-DATA_ADJUSTMENT_CAP, Math.min(DATA_ADJUSTMENT_CAP, rawDataScore));
+    var score = baseScore + dataScore;
+    var tier = score >= 75 ? 'high' : (score >= 40 ? 'medium' : 'low');
+
+    return {
+      score: score,
+      baseScore: baseScore,
+      dataScore: dataScore,
+      rawDataScore: rawDataScore,
+      tier: tier,
+      classification: { timNha: timNha, hd: hd, doKho: doKho, timNhaScore: timNhaScore, hdScore: hdScore, doKhoScore: doKhoScore },
+      mods: mods,
+      flags: {
+        appointmentTodayOrOverdue: appointmentTodayOrOverdue,
+        planToday: planToday,
+        checkedToday: checkedToday,
+        isLowPriority: isLowPriority,
+        canPredict: canPredict,
+        hasDebtData: hasDebtData,
+        hasRecoveryData: hasRecoveryData,
+        paidPeriods: paidPeriods,
+        recoveryRatio: ratio,
+        vehicle: vehicle,
+        noteCase: noteCase,
+        bucket: bucketRaw
+      }
+    };
+  }
+
+  window.F88Priority = {
+    evaluate: evaluate,
+    config: { classificationWeights: CLASSIFICATION_WEIGHTS, dataAdjustmentCap: DATA_ADJUSTMENT_CAP, vehicleScores: VEHICLE_SCORES },
+    normalizeVehicle: normalizeVehicle,
+    parseDate: parseDate
+  };
+})();

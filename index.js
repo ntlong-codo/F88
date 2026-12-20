@@ -1175,6 +1175,17 @@ function filterData() {
   }
   const targetStats = window.appState.targetFilterEnabled ? computeTargetStats(monthRows) : null;
   const targetPhase = window.appState.targetFilterEnabled ? getCoveragePhaseInfo(window.appState.selectedMonth || '') : null;
+  if (window.appState.priorityFilterEnabled) {
+    const prioStats = targetStats || computeTargetStats(monthRows);
+    const prioPhase = targetPhase || getCoveragePhaseInfo(window.appState.selectedMonth || '');
+    window.appState.priorityCoverageContext = {
+      coverageNeeded: prioStats.coverageNeeded,
+      spinNeeded: prioStats.spinNeeded,
+      beforeDeadline: prioPhase.beforeDeadline
+    };
+  } else {
+    window.appState.priorityCoverageContext = null;
+  }
   let hygieneDuplicateKeys = null;
   if (window.appState.hygieneFilter === 'duplicate_gps') {
     hygieneDuplicateKeys = getDuplicateGpsKeys(monthRows);
@@ -3101,73 +3112,32 @@ function getPriorityCategoryValue(rawValue, mapping, fallback = 0) {
 }
 
 function getCustomerPriorityScore(customer) {
-  const timNha = String(customer.Trang_thai_tim_nha || customer['Trang_thai_tim_nha'] || '').trim();
   const hd = String(customer.Trang_thai_hd || customer['Trang_thai_hd'] || '').trim();
-  const doKho = String(customer.Muc_do_kho || customer['Muc_do_kho'] || '').trim();
-
-  const timNhaScore = getPriorityCategoryValue(timNha, {
-    'Chưa tìm': 0,
-    'Bỏ địa phương': 1,
-    'Đã tới Ấp': 2,
-    'Có người biết': 3,
-    'Gặp người thân': 4,
-    'Gặp khách hàng': 5
-  }, 0);
-
-  const hdScore = getPriorityCategoryValue(hd, {
-    'Ăn Giựt': 0,
-    'Mất khả năng TT': 1,
-    'Không liên lạc được/Né tránh': 1,
-    'Đang kẹt tiền': 2,
-    'Có khả năng': 3,
-    'Hẹn Thanh Toán': 4,
-    'Nhiều khả năng(Hẹn)': 5,
-    'Đã tất toán': 0
-  }, 0);
-
-  const doKhoScore = getPriorityCategoryValue(doKho, {
-    'Bạo lực': 0,
-    'Không hợp tác': 1,
-    'Khó Tính': 2,
-    'Trung lập': 3,
-    'Dễ làm việc': 4
-  }, 0);
-
-  let score = hdScore * 4 + timNhaScore * 3 + doKhoScore * 2;
-  const profile = getCustomerProfileInfo(customer);
-  if (profile.noteCase === 'Paid/ptp tháng trước') score += 8;
-  if (profile.noteCase === 'Thuyên chuyển') score += 2;
-  if (profile.noteCase === 'B3 New') score += 4;
-  if (profile.bucket === 'B3') score += 4;
-
-  const insight = getCustomerPaymentInsight(customer);
-  if (insight.isLowPriority) {
-    if (insight.intentKey === 'bad_intent') score -= 25;
-    else if (insight.intentKey === 'low_priority') score -= 15;
-    else score -= 8;
-  } else if (insight.intentKey === 'struggling') {
-    score += 3;
+  if (hd === 'Đã tất toán') return 0;
+  if (window.F88Priority && typeof window.F88Priority.evaluate === 'function') {
+    const context = (window.appState && window.appState.priorityCoverageContext) || {};
+    return window.F88Priority.evaluate(customer, context).score;
   }
-
-  const assessment = getCustomerStatusAssessment(customer);
-  if (assessment.overdueDays > 0 && assessment.overdueDays <= 120) score += 2;
-  else if (assessment.overdueDays > 120 && assessment.overdueDays <= 150) score += 1;
-  if (assessment.bucketBand.indexOf('B4') === 0) score -= 3;
-  if (assessment.bucketBand.indexOf('B5') === 0) score -= 6;
-
-  const interaction = getCustomerInteractionBonus(customer);
-  score += interaction.bonus;
-
-  return score;
+  const timNha = String(customer.Trang_thai_tim_nha || customer['Trang_thai_tim_nha'] || '').trim();
+  const doKho = String(customer.Muc_do_kho || customer['Muc_do_kho'] || '').trim();
+  const hdScore = getPriorityCategoryValue(hd, { 'Ăn Giựt': 0, 'Mất khả năng TT': 1, 'Không liên lạc được/Né tránh': 1, 'Đang kẹt tiền': 2, 'Có khả năng': 3, 'Hẹn Thanh Toán': 4, 'Nhiều khả năng(Hẹn)': 5 }, 0);
+  const timNhaScore = getPriorityCategoryValue(timNha, { 'Chưa tìm': 0, 'Bỏ địa phương': 1, 'Đã tới Ấp': 2, 'Có người biết': 3, 'Gặp người thân': 4, 'Gặp khách hàng': 5 }, 0);
+  const doKhoScore = getPriorityCategoryValue(doKho, { 'Bạo lực': 0, 'Không hợp tác': 1, 'Khó Tính': 2, 'Trung lập': 3, 'Dễ làm việc': 4 }, 0);
+  return hdScore * 12 + timNhaScore * 8 + doKhoScore * 5;
 }
 
 function hasPriorityClassification(customer) {
+  const hd = String(customer.Trang_thai_hd || customer['Trang_thai_hd'] || '').trim();
+  if (hd === 'Đã tất toán') return false;
+  // Khách chưa check/phân loại vẫn vào ưu tiên để có thể xếp trên khách bị trừ điểm.
+  return true;
+}
+
+function hasAnyPriorityClassificationValue(customer) {
   const timNha = String(customer.Trang_thai_tim_nha || customer['Trang_thai_tim_nha'] || '').trim();
   const hd = String(customer.Trang_thai_hd || customer['Trang_thai_hd'] || '').trim();
   const doKho = String(customer.Muc_do_kho || customer['Muc_do_kho'] || '').trim();
-
-  if (hd === 'Đã tất toán') return false;
-  return [timNha, hd, doKho].some((value) => value && value !== 'Chưa tìm' && value !== 'Chưa biết');
+  return [timNha, hd, doKho].some((value) => value && value !== 'Chưa tìm' && value !== 'Chưa biết' && value !== 'Đã tất toán');
 }
 
 function setDeadlineSortButtonState(enabled) {
@@ -3311,10 +3281,15 @@ function buildCustomerCardHtml(customer, index) {
   const priorityClassified = hasPriorityClassification(customer);
   let priorityBadgeHtml = '';
   if (priorityClassified) {
-    const priorityTier = priorityScoreValue >= 30
-      ? { label: '🔥 Ưu tiên cao', cls: 'bg-danger text-white' }
-      : (priorityScoreValue >= 15 ? { label: '⚡ Ưu tiên TB', cls: 'bg-warning text-dark' } : { label: '⬇️ Ưu tiên thấp', cls: 'bg-secondary text-white' });
-    priorityBadgeHtml = `<span class="badge ${priorityTier.cls}" title="Điểm ưu tiên: ${priorityScoreValue}">${priorityTier.label} (${priorityScoreValue})</span>`;
+    const hasAnyClass = hasAnyPriorityClassificationValue(customer);
+    if (!hasAnyClass) {
+      priorityBadgeHtml = `<span class="badge bg-light text-dark border" title="Khách chưa phân loại vẫn được xếp ưu tiên theo dữ liệu: ${priorityScoreValue} điểm">⚪ Chưa phân loại (${priorityScoreValue})</span>`;
+    } else {
+      const priorityTier = priorityScoreValue >= 75
+        ? { label: '🔥 Ưu tiên cao', cls: 'bg-danger text-white' }
+        : (priorityScoreValue >= 40 ? { label: '⚡ Ưu tiên TB', cls: 'bg-warning text-dark' } : { label: '⬇️ Ưu tiên thấp', cls: 'bg-secondary text-white' });
+      priorityBadgeHtml = `<span class="badge ${priorityTier.cls}" title="Điểm ưu tiên (phân loại tối đa 120 + dữ liệu tối đa ±25): ${priorityScoreValue}">${priorityTier.label} (${priorityScoreValue})</span>`;
+    }
   }
 
   return `
@@ -3574,7 +3549,7 @@ function renderPaginationControls(totalItems) {
   const pages = [];
   for (let i = 1; i <= totalPages; i += 1) {
     pages.push(`
-      <button type="button" class="btn btn-sm ${i === currentPage ? 'btn-primary' : 'btn-outline-primary'}" onclick="window.appState.currentPage=${i}; renderCards(window.appState.filteredData || []);">
+      <button type="button" class="btn btn-sm ${i === currentPage ? 'btn-primary' : 'btn-outline-primary'}" onclick="goToCustomerPage(${i})">
         ${i}
       </button>
     `);
@@ -3592,13 +3567,29 @@ function renderPaginationControls(totalItems) {
     <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap bg-white rounded shadow-sm p-2 mt-2">
       <div class="small text-muted">Hiển thị ${startItem}-${endItem} / ${totalItems} khách</div>
       <div class="btn-group btn-group-sm" role="group">
-        <button type="button" class="btn btn-outline-secondary" ${currentPage === 1 ? 'disabled' : ''} onclick="window.appState.currentPage = Math.max(1, window.appState.currentPage - 1); renderCards(window.appState.filteredData || []);">‹</button>
+        <button type="button" class="btn btn-outline-secondary" ${currentPage === 1 ? 'disabled' : ''} onclick="goToCustomerPage(${currentPage - 1})">‹</button>
         ${pages.join('')}
-        <button type="button" class="btn btn-outline-secondary" ${currentPage === totalPages ? 'disabled' : ''} onclick="window.appState.currentPage = Math.min(${totalPages}, window.appState.currentPage + 1); renderCards(window.appState.filteredData || []);">›</button>
+        <button type="button" class="btn btn-outline-secondary" ${currentPage === totalPages ? 'disabled' : ''} onclick="goToCustomerPage(${currentPage + 1})">›</button>
       </div>
     </div>
   `;
 }
+
+function goToCustomerPage(page) {
+  const pageSize = Number(window.appState.pageSize) || 20;
+  const totalItems = Array.isArray(window.appState.filteredData) ? window.appState.filteredData.length : 0;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  window.appState.currentPage = Math.min(Math.max(1, Number(page) || 1), totalPages);
+  renderCards(window.appState.filteredData || []);
+  const container = document.getElementById('customerCardContainer');
+  if (container && typeof container.scrollIntoView === 'function') {
+    container.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
+window.goToCustomerPage = goToCustomerPage;
 
 function renderCards(data) {
   const container = document.getElementById('customerCardContainer');
