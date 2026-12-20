@@ -81,10 +81,26 @@
     toast.setAttribute('role', 'alert');
     toast.innerHTML = '<div class="d-flex"><div class="toast-body">' + escapeHtml(message) +
       '</div><button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button></div>';
+    var closeBtn = toast.querySelector('button');
+    if (closeBtn) closeBtn.addEventListener('click', function () { toast.remove(); });
     container.appendChild(toast);
-    setTimeout(function () { toast.remove(); }, 2800);
+    setTimeout(function () { toast.remove(); }, 10000);
   }
-  window.showToast = window.showToast || showToast;
+  window.showToast = showToast;
+
+  function setMissionCriteriaOpen(open) {
+    var body = document.getElementById('missionCriteriaBody');
+    var btn = document.getElementById('missionCriteriaToggleBtn');
+    if (!body) return;
+    body.classList.toggle('d-none', !open);
+    if (btn) btn.textContent = open ? '▴ Thu gọn tiêu chí' : '▾ Mở tiêu chí';
+  }
+
+  function toggleMissionCriteria() {
+    var body = document.getElementById('missionCriteriaBody');
+    if (!body) return;
+    setMissionCriteriaOpen(body.classList.contains('d-none'));
+  }
 
   function getField(row, names) {
     if (!row) return '';
@@ -343,7 +359,7 @@
       if (!raw) return false;
       var saved = JSON.parse(raw);
       if (!saved || saved.selectedMonth !== monthKey || !Array.isArray(saved.stops)) return false;
-      state.intervalMinutes = Number(saved.intervalMinutes) || 40;
+      state.intervalMinutes = 40;
       state.maxStops = saved.maxStops != null ? Number(saved.maxStops) : 20;
       state.startByGps = !!saved.startByGps;
       state.includeUpcomingAppt = !!saved.includeUpcomingAppt;
@@ -395,6 +411,7 @@
       renderMissionList();
       renderMissionMap();
       updateNextCheckInfo();
+      setMissionCriteriaOpen(false);
       return true;
     } catch (e) {
       console.warn('Không khôi phục được tuyến đã lập:', e);
@@ -413,6 +430,7 @@
     renderMissionList();
     renderMissionMap();
     updateNextCheckInfo();
+    setMissionCriteriaOpen(true);
   }
 
   function setNote(text) {
@@ -813,6 +831,102 @@
     return result;
   }
 
+  function nearestNeighborKeys(keys, coordsByKey, startPoint) {
+    var remaining = keys.slice();
+    var result = [];
+    var current = startPoint || null;
+    while (remaining.length) {
+      var bestIdx = -1;
+      var bestDist = Infinity;
+      for (var i = 0; i < remaining.length; i++) {
+        var coord = coordsByKey[remaining[i]];
+        var dist = (coord && current) ? haversineKm(current, coord) : (coord ? 0 : 1e9);
+        if (dist < bestDist) { bestDist = dist; bestIdx = i; }
+      }
+      if (bestIdx < 0) bestIdx = 0;
+      var key = remaining.splice(bestIdx, 1)[0];
+      result.push(key);
+      if (coordsByKey[key]) current = coordsByKey[key];
+    }
+    return result;
+  }
+
+  // Chia đều ấp/khách theo các mốc được chọn (đầu, giữa trưa, kết thúc) rồi xếp gần nhau trong từng nhóm.
+  function buildAnchoredKeyGroups(hamletOptions, grouped, coordsByKey, anchors, startPoint) {
+    var keys = hamletOptions.map(function (h) { return h.key; }).filter(function (k) {
+      return grouped[k] && grouped[k].length;
+    });
+    var groups = anchors.map(function (a) {
+      return { anchor: a, keys: [], count: 0, hasAnchorKey: false };
+    });
+    var remainingKeys = [];
+    keys.forEach(function (k) {
+      var owner = groups.find(function (g) { return g.anchor.key === k; });
+      if (owner) {
+        owner.keys.push(k);
+        owner.count += grouped[k].length;
+        owner.hasAnchorKey = true;
+      } else {
+        remainingKeys.push(k);
+      }
+    });
+    var total = keys.reduce(function (s, k) { return s + grouped[k].length; }, 0);
+    var target = groups.length ? total / groups.length : total;
+    remainingKeys.sort(function (a, b) { return grouped[b].length - grouped[a].length; });
+    remainingKeys.forEach(function (k) {
+      var coord = coordsByKey[k];
+      var ranked = groups.map(function (g, idx) {
+        var anchorCoord = g.anchor.coord || (idx === 0 ? startPoint : null);
+        var d = (coord && anchorCoord) ? haversineKm(anchorCoord, coord) : 0;
+        return { g: g, idx: idx, d: d };
+      }).sort(function (a, b) { return (a.d - b.d) || (a.idx - b.idx); });
+      var chosen = ranked.find(function (r) {
+        return r.g.count + grouped[k].length <= Math.ceil(target);
+      });
+      if (!chosen) {
+        chosen = ranked.slice().sort(function (a, b) {
+          return (a.g.count - b.g.count) || (a.d - b.d) || (a.idx - b.idx);
+        })[0];
+      }
+      chosen.g.keys.push(k);
+      chosen.g.count += grouped[k].length;
+    });
+
+    var orderedGroups = [];
+    var currentPoint = startPoint;
+    groups.forEach(function (g) {
+      var anchor = g.anchor;
+      var anchorKey = anchor.key;
+      var hasAnchorKey = g.keys.indexOf(anchorKey) !== -1;
+      var otherKeys = g.keys.filter(function (k) { return k !== anchorKey; });
+      var startCoord = (anchor.type === 'start' && coordsByKey[anchorKey]) ? coordsByKey[anchorKey] : currentPoint;
+      var orderedOthers = nearestNeighborKeys(otherKeys, coordsByKey, startCoord);
+      var orderedKeys;
+      if (anchor.type === 'start') {
+        orderedKeys = (hasAnchorKey ? [anchorKey] : []).concat(orderedOthers);
+      } else if (anchor.type === 'end') {
+        orderedKeys = orderedOthers.concat(hasAnchorKey ? [anchorKey] : []);
+      } else {
+        orderedKeys = orderedOthers.slice();
+        if (hasAnchorKey) {
+          var half = Math.ceil(g.count / 2);
+          var acc = 0;
+          var insertAt = orderedKeys.length;
+          for (var i = 0; i < orderedKeys.length; i++) {
+            acc += grouped[orderedKeys[i]].length;
+            if (acc >= half) { insertAt = i; break; }
+          }
+          orderedKeys.splice(insertAt, 0, anchorKey);
+        }
+      }
+      var lastKey = orderedKeys[orderedKeys.length - 1];
+      if (lastKey && coordsByKey[lastKey]) currentPoint = coordsByKey[lastKey];
+      else if (anchor.coord) currentPoint = anchor.coord;
+      orderedGroups.push({ anchor: anchor, keys: orderedKeys, count: g.count });
+    });
+    return orderedGroups;
+  }
+
   function interleaveCustomers(customers) {
     var appointments = [];
     var newPool = [];
@@ -855,13 +969,30 @@
 
   function buildWaypointCatalog(knownEntries, hamletOptions, hamletInfos) {
     var catalog = [];
-    var seen = {};
+    var byKey = {};
+    var hamletInfoLookup = {};
+    Object.keys(hamletInfos).forEach(function (key) {
+      var info = hamletInfos[key];
+      var n = normalizePlace(info.name);
+      var cn = info.communeNorm || normalizeCommune(info.commune || '');
+      if (!n) return;
+      hamletInfoLookup[n + '|' + cn] = key;
+      if (!hamletInfoLookup[n + '|']) hamletInfoLookup[n + '|'] = key;
+    });
     function add(entry) {
-      if (!entry.key || seen[entry.key]) return;
-      seen[entry.key] = true;
+      if (!entry.key) return;
       entry.commune = entry.commune || '';
-      entry.communeNorm = normalizeCommune(entry.commune);
+      entry.communeNorm = entry.communeNorm || normalizeCommune(entry.commune);
       entry.label = entry.label || entry.name || entry.key;
+      var existing = byKey[entry.key];
+      if (existing) {
+        if (!existing.coord && entry.coord) existing.coord = entry.coord;
+        if (!existing.commune && entry.commune) { existing.commune = entry.commune; existing.communeNorm = entry.communeNorm; }
+        if (!existing.communeNorm && entry.communeNorm) existing.communeNorm = entry.communeNorm;
+        if ((existing.count || 0) < (entry.count || 0)) existing.count = entry.count || 0;
+        return;
+      }
+      byKey[entry.key] = entry;
       catalog.push(entry);
     }
     hamletOptions.forEach(function (h) {
@@ -871,6 +1002,7 @@
         name: info ? info.name : h.label,
         label: h.label,
         commune: info ? info.commune : '',
+        communeNorm: info ? info.communeNorm : '',
         coord: h.coord || null,
         count: h.count,
         isCandidate: true
@@ -878,9 +1010,13 @@
     });
     knownEntries.forEach(function (e) {
       if (!e.coord) return;
-      var key = 'ap:' + e.norm + '|' + e.communeNorm;
+      var nameNorm = e.norm || normalizePlace(e.name);
+      var cn = e.communeNorm || normalizeCommune(e.commune || '');
+      // Dùng cùng khóa với ấp của khách để mốc đầu / giữa trưa / kết thúc khớp đúng ấp trong tuyến.
+      var key = hamletInfoLookup[nameNorm + '|' + cn] || hamletInfoLookup[nameNorm + '|'] ||
+        normalizePlace(e.name + '|' + (e.commune || '')) || ('ap:' + nameNorm + '|' + cn);
       var label = e.name + (e.commune ? ' • ' + e.commune : '');
-      add({ key: key, name: e.name, label: label, commune: e.commune || '', coord: e.coord, count: 0, isCandidate: false });
+      add({ key: key, name: e.name, label: label, commune: e.commune || '', communeNorm: cn, coord: e.coord, count: 0, isCandidate: false });
     });
     return catalog;
   }
@@ -1202,58 +1338,135 @@
       communeCoordSums[e.communeNorm].lng += e.coord.lng;
       communeCoordSums[e.communeNorm].count += 1;
     });
-    var routeKeys = hamletOptions.map(function (h) { return h.key; });
-    function ensureRouteKey(k) {
+    function ensureWaypointCoord(k) {
       if (!k) return;
       if (String(k).indexOf('commune:') === 0) {
         var cNorm = String(k).slice('commune:'.length);
         var sum = communeCoordSums[cNorm];
         if (sum && sum.count) coordsByKey[k] = { lat: sum.lat / sum.count, lng: sum.lng / sum.count };
       }
-      if (coordsByKey[k] && routeKeys.indexOf(k) === -1) routeKeys.push(k);
     }
     var startKey = state.startByGps ? '' : state.startHamlet;
     var middayKey = state.middayHamlet;
     var endKey = state.endHamlet;
-    if (startKey) ensureRouteKey(startKey);
-    if (middayKey) ensureRouteKey(middayKey);
-    if (endKey) ensureRouteKey(endKey);
+    if (startKey) ensureWaypointCoord(startKey);
+    if (middayKey) ensureWaypointCoord(middayKey);
+    if (endKey) ensureWaypointCoord(endKey);
     var startPoint = state.startByGps && state.userLocation
       ? state.userLocation
       : ((startKey && coordsByKey[startKey]) || state.userLocation || (hamletOptions[0] ? hamletOptions[0].coord : null));
-    var hamletOrder = orderHamlets(routeKeys, coordsByKey, startPoint, startKey, middayKey, endKey);
-    // Không để ấp chưa có GPS (ước lượng theo trung tâm xã) đứng đầu tuyến nếu còn ấp có GPS thật.
-    if (hamletOrder.length > 1) {
-      var firstHamletInfo = hamletInfos[hamletOrder[0]];
-      if (firstHamletInfo && firstHamletInfo.approx) {
-        var firstRealPos = hamletOrder.findIndex(function (k) {
-          var inf = hamletInfos[k];
-          return inf && !inf.approx;
-        });
-        if (firstRealPos > 0) {
-          var realKey = hamletOrder.splice(firstRealPos, 1)[0];
-          hamletOrder.unshift(realKey);
-        }
-      }
-    }
+
+    // Các mốc tuyến được chọn theo thứ tự: đầu -> giữa trưa -> kết thúc.
+    var anchorDefs = [
+      { type: 'start', key: startKey, label: 'đầu' },
+      { type: 'midday', key: middayKey, label: 'giữa trưa' },
+      { type: 'end', key: endKey, label: 'kết thúc' }
+    ];
+    var anchors = [];
+    var anchorSeen = {};
+    anchorDefs.forEach(function (d) {
+      if (!d.key || anchorSeen[d.key]) return;
+      anchorSeen[d.key] = true;
+      anchors.push({ type: d.type, key: d.key, coord: coordsByKey[d.key] || null, label: d.label });
+    });
 
     var maxStops = Number(state.maxStops) || 0;
-    var stops = [];
-    var distanceKm = 0;
-    var prevCoord = startPoint;
     var now = new Date();
     if (!state.startTime) {
       state.startTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), 0, 0);
     }
     var startTime = state.startTime;
 
-    hamletOrder.forEach(function (key) {
-      var list = interleaveCustomers(grouped[key] || []);
-      if (!list.length) return;
-      if (maxStops > 0 && stops.length > 0 && stops.length + list.length > maxStops) return;
-      var allowed = list;
-      if (maxStops > 0 && stops.length === 0 && list.length > maxStops) allowed = list.slice(0, maxStops);
-      allowed.forEach(function (item) {
+    function makeGroupItems(group) {
+      var items = [];
+      (group.keys || []).forEach(function (key) {
+        var list = interleaveCustomers(grouped[key] || []);
+        list.forEach(function (item) {
+          if (group.anchor && key === group.anchor.key) item._anchorCriterion = group.anchor.type;
+          items.push(item);
+        });
+      });
+      return items;
+    }
+    function trimGroupItems(items, quota, anchorType) {
+      if (quota <= 0) return [];
+      if (items.length <= quota) return items.slice();
+      var selected = items.slice(0, quota);
+      if (anchorType) {
+        var anchorItem = null;
+        for (var i = 0; i < items.length; i++) {
+          if (items[i]._anchorCriterion === anchorType) { anchorItem = items[i]; break; }
+        }
+        if (anchorItem && selected.indexOf(anchorItem) === -1) {
+          if (anchorType === 'end') selected[selected.length - 1] = anchorItem;
+          else if (anchorType === 'start') selected[0] = anchorItem;
+          else selected[Math.floor(selected.length / 2)] = anchorItem;
+        }
+      }
+      return selected;
+    }
+
+    var groupsItems = [];
+    if (anchors.length) {
+      var anchoredGroups = buildAnchoredKeyGroups(hamletOptions, grouped, coordsByKey, anchors, startPoint);
+      anchoredGroups.forEach(function (g) {
+        groupsItems.push({ anchor: g.anchor, items: makeGroupItems(g) });
+      });
+      if (maxStops > 0) {
+        var totalGroupItems = groupsItems.reduce(function (s, g) { return s + g.items.length; }, 0);
+        if (totalGroupItems > maxStops) {
+          var quotas = groupsItems.map(function () { return 0; });
+          var remainingQuota = maxStops;
+          while (remainingQuota > 0) {
+            var progressed = false;
+            for (var qi = 0; qi < groupsItems.length && remainingQuota > 0; qi++) {
+              if (quotas[qi] < groupsItems[qi].items.length) {
+                quotas[qi] += 1;
+                remainingQuota -= 1;
+                progressed = true;
+              }
+            }
+            if (!progressed) break;
+          }
+          groupsItems.forEach(function (g, gi) {
+            g.items = trimGroupItems(g.items, quotas[gi], g.anchor ? g.anchor.type : '');
+          });
+        }
+      }
+    } else {
+      var routeKeys = hamletOptions.map(function (h) { return h.key; });
+      var hamletOrder = orderHamlets(routeKeys, coordsByKey, startPoint, startKey, '', '');
+      // Không để ấp chưa có GPS (ước lượng theo trung tâm xã) đứng đầu tuyến nếu còn ấp có GPS thật.
+      if (hamletOrder.length > 1) {
+        var firstHamletInfo = hamletInfos[hamletOrder[0]];
+        if (firstHamletInfo && firstHamletInfo.approx) {
+          var firstRealPos = hamletOrder.findIndex(function (k) {
+            var inf = hamletInfos[k];
+            return inf && !inf.approx;
+          });
+          if (firstRealPos > 0) {
+            var realKey = hamletOrder.splice(firstRealPos, 1)[0];
+            hamletOrder.unshift(realKey);
+          }
+        }
+      }
+      var plainItems = [];
+      hamletOrder.forEach(function (key) {
+        var list = interleaveCustomers(grouped[key] || []);
+        if (!list.length) return;
+        if (maxStops > 0 && plainItems.length > 0 && plainItems.length + list.length > maxStops) return;
+        var allowed = list;
+        if (maxStops > 0 && plainItems.length === 0 && list.length > maxStops) allowed = list.slice(0, maxStops);
+        allowed.forEach(function (item) { plainItems.push(item); });
+      });
+      groupsItems.push({ anchor: null, items: plainItems });
+    }
+
+    var stops = [];
+    var distanceKm = 0;
+    var prevCoord = startPoint;
+    groupsItems.forEach(function (group) {
+      group.items.forEach(function (item) {
         if (prevCoord && item.coord) distanceKm += haversineKm(prevCoord, item.coord);
         if (item.coord) prevCoord = item.coord;
         item.order = stops.length + 1;
@@ -1264,6 +1477,7 @@
           var diffDays = Math.round((dateOnly(item.plannedTime) - dateOnly(startTime)) / 86400000);
           item.plannedText += ' (+' + diffDays + ' ngày)';
         }
+        delete item._anchorCriterion;
         stops.push(item);
       });
     });
@@ -1998,7 +2212,7 @@
   }
 
   function changeMissionSettings() {
-    state.intervalMinutes = Number(document.getElementById('missionIntervalSelect')?.value || 40) || 40;
+    state.intervalMinutes = 40;
     state.maxStops = Number(document.getElementById('missionMaxStops')?.value || 0) || 0;
     state.startByGps = !!document.getElementById('missionStartByGps')?.checked;
     state.includeUpcomingAppt = !!document.getElementById('missionIncludeUpcomingAppt')?.checked;
@@ -2010,17 +2224,19 @@
     state.startTime = null;
     state.expandedRow = null;
     state.pendingResort = false;
-    state.intervalMinutes = Number(document.getElementById('missionIntervalSelect')?.value || 40) || 40;
+    state.intervalMinutes = 40;
     state.maxStops = Number(document.getElementById('missionMaxStops')?.value || 0) || 0;
     state.startByGps = !!document.getElementById('missionStartByGps')?.checked;
     state.includeUpcomingAppt = !!document.getElementById('missionIncludeUpcomingAppt')?.checked;
     if (state.startByGps) {
       locateMissionUser(false).then(function () {
         buildMission();
+        setMissionCriteriaOpen(false);
         showToast('Đã lập tuyến từ vị trí GPS hiện tại.', 'success');
       });
     } else {
       buildMission();
+      setMissionCriteriaOpen(false);
       showToast('Đã lập tuyến.', 'success');
     }
   }
@@ -2067,6 +2283,7 @@
   }
 
   window.changeMissionSettings = changeMissionSettings;
+  window.toggleMissionCriteria = toggleMissionCriteria;
   window.changeMissionMonth = changeMissionMonth;
   window.reloadMissionData = reloadMissionData;
   window.startMissionRoute = startMissionRoute;

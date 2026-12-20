@@ -41,6 +41,9 @@
     .route-classify-wrap .form-label { font-size: 11px; }
     .route-hamlet-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 8px; border-radius: 999px; background: #f1f5f9; border: 1px solid #e2e8f0; font-size: 11px; }
     .form-label-sm { font-size: 11px; font-weight: 700; color: #6c757d; }
+    #toast-container { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; max-width: min(360px, calc(100vw - 16px)); pointer-events: none; }
+    #toast-container .toast { width: 100%; pointer-events: auto; animation: missionToastIn .22s ease-out; }
+    @keyframes missionToastIn { from { transform: translateY(14px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
   </style>
 </head>
 <body>
@@ -51,6 +54,7 @@
         <span id="missionMonthBadge" class="badge bg-primary">Kỳ: --</span>
       </div>
       <div class="d-flex align-items-center gap-2 flex-wrap">
+        <select id="missionMonthSelect" class="form-select form-select-sm w-auto" onchange="changeMissionMonth(this.value)" title="Chọn kỳ tháng"></select>
         <a href="index.html" class="btn btn-outline-primary btn-sm fw-bold">📋 Danh sách</a>
         <a href="map.html" class="btn btn-outline-danger btn-sm fw-bold">🗺️ Bản đồ</a>
         <a href="priority.html" class="btn btn-outline-success btn-sm fw-bold">⭐ Ưu tiên</a>
@@ -61,66 +65,62 @@
     </div>
 
     <div class="mission-card p-2 mb-2">
-      <div class="row g-2 align-items-end">
-        <div class="col-6 col-md-2">
-          <label class="form-label-sm">Kỳ tháng</label>
-          <select id="missionMonthSelect" class="form-select form-select-sm" onchange="changeMissionMonth(this.value)"></select>
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label-sm">Check mỗi</label>
-          <select id="missionIntervalSelect" class="form-select form-select-sm" onchange="changeMissionSettings()">
-            <option value="40" selected>40 phút / khách</option>
-            <option value="60">60 phút / khách</option>
-          </select>
-        </div>
-        <div class="col-6 col-md-2">
-          <label class="form-label-sm">Số điểm dừng</label>
-          <select id="missionMaxStops" class="form-select form-select-sm" onchange="changeMissionSettings()">
-            <option value="12">12 khách</option>
-            <option value="20" selected>20 khách</option>
-            <option value="30">30 khách</option>
-            <option value="0">Tất cả</option>
-          </select>
-        </div>
-        <div class="col-12 col-md-3 d-flex flex-column gap-1 justify-content-center">
-          <div class="form-check mb-0">
-            <input class="form-check-input" type="checkbox" id="missionStartByGps" checked onchange="changeMissionSettings()" />
-            <label class="form-check-label small fw-bold" for="missionStartByGps">Bắt đầu bằng GPS hiện tại</label>
-          </div>
-          <div class="form-check mb-0">
-            <input class="form-check-input" type="checkbox" id="missionIncludeUpcomingAppt" onchange="changeMissionSettings()" />
-            <label class="form-check-label small fw-bold" for="missionIncludeUpcomingAppt">Check trước ngày hẹn</label>
-          </div>
-        </div>
-        <div class="col-12 col-md-3 d-flex flex-column gap-1">
-          <button type="button" id="missionStartRouteBtn" class="btn btn-primary btn-sm fw-bold w-100" onclick="startMissionRoute()">🚀 Lập tuyến</button>
-          <button type="button" id="missionReplanBtn" class="btn btn-warning btn-sm fw-bold w-100" onclick="replanMissionRoute()">🔄 Lập lại tuyến</button>
-        </div>
+      <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+        <div class="fw-bold text-primary">⚙️ Tiêu chí tạo tuyến</div>
+        <button id="missionCriteriaToggleBtn" type="button" class="btn btn-outline-primary btn-sm fw-bold" onclick="toggleMissionCriteria()">▴ Thu gọn tiêu chí</button>
       </div>
-      <div class="row g-2 mt-2">
-        <div class="col-12 col-md-4">
-          <label class="form-label-sm">Ấp bắt đầu</label>
-          <div id="missionStartWrap">
-            <select id="missionStartCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('start')"><option value="">-- Lọc theo xã --</option></select>
-            <input id="missionStartHamlet" type="text" class="form-control form-control-sm" list="missionStartHamletList" placeholder="Gõ tên ấp hoặc chọn..." oninput="onMissionHamletInput('start', this.value)" onchange="onMissionHamletChange('start', this.value)" autocomplete="off" />
-            <datalist id="missionStartHamletList"></datalist>
-            <select id="missionStartHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('start')"><option value="">-- Chọn ấp bắt đầu --</option></select>
+      <div id="missionCriteriaBody" class="mt-2">
+        <div class="row g-2 align-items-end">
+          <div class="col-6 col-md-2">
+            <label class="form-label-sm">Số điểm dừng</label>
+            <select id="missionMaxStops" class="form-select form-select-sm" onchange="changeMissionSettings()">
+              <option value="12">12 khách</option>
+              <option value="20" selected>20 khách</option>
+              <option value="30">30 khách</option>
+              <option value="0">Tất cả</option>
+            </select>
           </div>
-          <div class="small text-muted" id="missionStartHint">Chọn ấp có sẵn GPS để làm điểm xuất phát.</div>
+          <div class="col-12 col-md-4 d-flex flex-column gap-1 justify-content-center">
+            <div class="form-check mb-0">
+              <input class="form-check-input" type="checkbox" id="missionStartByGps" checked onchange="changeMissionSettings()" />
+              <label class="form-check-label small fw-bold" for="missionStartByGps">Bắt đầu bằng GPS hiện tại</label>
+            </div>
+            <div class="form-check mb-0">
+              <input class="form-check-input" type="checkbox" id="missionIncludeUpcomingAppt" onchange="changeMissionSettings()" />
+              <label class="form-check-label small fw-bold" for="missionIncludeUpcomingAppt">Check trước ngày hẹn</label>
+            </div>
+          </div>
+          <div class="col-12 col-md-6 d-flex flex-column gap-1">
+            <button type="button" id="missionStartRouteBtn" class="btn btn-primary btn-sm fw-bold w-100" onclick="startMissionRoute()">🚀 Lập tuyến</button>
+            <button type="button" id="missionReplanBtn" class="btn btn-warning btn-sm fw-bold w-100" onclick="replanMissionRoute()">🔄 Lập lại tuyến</button>
+          </div>
         </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label-sm">Ấp giữa trưa</label>
-          <select id="missionMiddayCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('midday')"><option value="">-- Lọc theo xã --</option></select>
-          <input id="missionMiddayHamlet" type="text" class="form-control form-control-sm" list="missionMiddayHamletList" placeholder="Gõ tên ấp (nghỉ trưa)..." oninput="onMissionHamletInput('midday', this.value)" onchange="onMissionHamletChange('midday', this.value)" autocomplete="off" />
-          <datalist id="missionMiddayHamletList"></datalist>
-          <select id="missionMiddayHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('midday')"><option value="">-- Chọn ấp giữa trưa --</option></select>
-        </div>
-        <div class="col-12 col-md-4">
-          <label class="form-label-sm">Ấp kết thúc</label>
-          <select id="missionEndCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('end')"><option value="">-- Lọc theo xã --</option></select>
-          <input id="missionEndHamlet" type="text" class="form-control form-control-sm" list="missionEndHamletList" placeholder="Gõ tên ấp (kết thúc)..." oninput="onMissionHamletInput('end', this.value)" onchange="onMissionHamletChange('end', this.value)" autocomplete="off" />
-          <datalist id="missionEndHamletList"></datalist>
-          <select id="missionEndHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('end')"><option value="">-- Chọn ấp kết thúc --</option></select>
+        <div class="small text-secondary mt-1">Tuyến được chia đều theo các mốc ấp đầu / giữa trưa / kết thúc nếu được chọn (không chọn mốc nào thì đi theo tuyến gần nhất).</div>
+        <div class="row g-2 mt-2">
+          <div class="col-12 col-md-4">
+            <label class="form-label-sm">Ấp bắt đầu</label>
+            <div id="missionStartWrap">
+              <select id="missionStartCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('start')"><option value="">-- Lọc theo xã --</option></select>
+              <input id="missionStartHamlet" type="text" class="form-control form-control-sm" list="missionStartHamletList" placeholder="Gõ tên ấp hoặc chọn..." oninput="onMissionHamletInput('start', this.value)" onchange="onMissionHamletChange('start', this.value)" autocomplete="off" />
+              <datalist id="missionStartHamletList"></datalist>
+              <select id="missionStartHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('start')"><option value="">-- Chọn ấp bắt đầu --</option></select>
+            </div>
+            <div class="small text-muted" id="missionStartHint">Chọn ấp có sẵn GPS để làm điểm xuất phát.</div>
+          </div>
+          <div class="col-12 col-md-4">
+            <label class="form-label-sm">Ấp giữa trưa</label>
+            <select id="missionMiddayCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('midday')"><option value="">-- Lọc theo xã --</option></select>
+            <input id="missionMiddayHamlet" type="text" class="form-control form-control-sm" list="missionMiddayHamletList" placeholder="Gõ tên ấp (nghỉ trưa)..." oninput="onMissionHamletInput('midday', this.value)" onchange="onMissionHamletChange('midday', this.value)" autocomplete="off" />
+            <datalist id="missionMiddayHamletList"></datalist>
+            <select id="missionMiddayHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('midday')"><option value="">-- Chọn ấp giữa trưa --</option></select>
+          </div>
+          <div class="col-12 col-md-4">
+            <label class="form-label-sm">Ấp kết thúc</label>
+            <select id="missionEndCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('end')"><option value="">-- Lọc theo xã --</option></select>
+            <input id="missionEndHamlet" type="text" class="form-control form-control-sm" list="missionEndHamletList" placeholder="Gõ tên ấp (kết thúc)..." oninput="onMissionHamletInput('end', this.value)" onchange="onMissionHamletChange('end', this.value)" autocomplete="off" />
+            <datalist id="missionEndHamletList"></datalist>
+            <select id="missionEndHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('end')"><option value="">-- Chọn ấp kết thúc --</option></select>
+          </div>
         </div>
       </div>
       <div class="small text-secondary mt-2" id="missionSyncNote">Đang tải dữ liệu...</div>
@@ -153,7 +153,7 @@
     <div id="missionList"><div class="text-center text-muted py-4">Đang tải dữ liệu...</div></div>
   </div>
 
-  <div id="toast-container" class="position-fixed top-0 end-0 p-2" style="z-index: 1080;"></div>
+  <div id="toast-container" class="position-fixed bottom-0 end-0 p-2" style="z-index: 1080;"></div>
   <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="auth.js"></script>
