@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F88 - Nhiệm vụ ngày</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body { background: #f4f6f9; margin: 0; padding: 8px; font-size: 14px; }
+    .mission-shell { max-width: 1180px; margin: 0 auto; }
+    .mission-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; box-shadow: 0 2px 8px rgba(15,23,42,.05); }
+    .mission-map { height: 360px; border-radius: 10px; overflow: hidden; border: 1px solid #e2e8f0; }
+    .route-item { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #fff; margin-bottom: 8px; cursor: pointer; }
+    .route-item.is-open { border-color: #0d6efd; box-shadow: 0 0 0 2px rgba(13,110,253,.08); }
+    .route-detail { cursor: default; }
+    .route-label { display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 800; color: #fff; white-space: nowrap; }
+    .route-label-0 { background: #0d6efd; }
+    .route-label-1 { background: #198754; }
+    .route-label-2 { background: #fd7e14; }
+    .route-time { font-size: 12px; font-weight: 700; color: #0d6efd; white-space: nowrap; }
+    .route-photo { width: 100%; max-height: 220px; object-fit: cover; border-radius: 10px; border: 1px solid #dee2e6; }
+    .route-photo-empty { height: 120px; display: flex; align-items: center; justify-content: center; border: 1px dashed #cbd5e1; border-radius: 10px; color: #94a3b8; font-size: 12px; background: #f8fafc; }
+    .route-gps-line { font-size: 12px; color: #475569; }
+    .route-badge-alt { border-radius: 50%; width: 26px; height: 26px; color: #fff; font-weight: 800; font-size: 12px; display: flex; align-items: center; justify-content: center; border: 2px solid #fff; box-shadow: 0 2px 6px rgba(0,0,0,.3); }
+    .route-classify-wrap .form-label { font-size: 11px; }
+    .route-hamlet-chip { display: inline-block; margin: 2px 4px 2px 0; padding: 2px 8px; border-radius: 999px; background: #f1f5f9; border: 1px solid #e2e8f0; font-size: 11px; }
+    .form-label-sm { font-size: 11px; font-weight: 700; color: #6c757d; }
+  </style>
+</head>
+<body>
+  <div class="mission-shell p-1">
+    <div class="mission-card p-2 mb-2 d-flex justify-content-between align-items-center flex-wrap gap-2">
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <h5 class="mb-0 fw-bold text-primary">🧭 Nhiệm vụ ngày</h5>
+        <span id="missionMonthBadge" class="badge bg-primary">Kỳ: --</span>
+      </div>
+      <div class="d-flex align-items-center gap-2 flex-wrap">
+        <a href="index.html" class="btn btn-outline-primary btn-sm fw-bold">📋 Danh sách</a>
+        <a href="map.html" class="btn btn-outline-danger btn-sm fw-bold">🗺️ Bản đồ</a>
+        <a href="priority.html" class="btn btn-outline-success btn-sm fw-bold">⭐ Ưu tiên</a>
+        <button id="missionLocateBtn" type="button" class="btn btn-outline-primary btn-sm fw-bold" onclick="locateMissionUser()">📍 Định vị</button>
+        <button id="missionReloadBtn" type="button" class="btn btn-success btn-sm fw-bold" onclick="reloadMissionData()">⟳ Reload</button>
+        <button type="button" class="btn btn-outline-secondary btn-sm fw-bold" onclick="window.F88Auth.logout()">🔒 Đăng xuất</button>
+      </div>
+    </div>
+
+    <div class="mission-card p-2 mb-2">
+      <div class="row g-2 align-items-end">
+        <div class="col-6 col-md-2">
+          <label class="form-label-sm">Kỳ tháng</label>
+          <select id="missionMonthSelect" class="form-select form-select-sm" onchange="changeMissionMonth(this.value)"></select>
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label-sm">Check mỗi</label>
+          <select id="missionIntervalSelect" class="form-select form-select-sm" onchange="changeMissionSettings()">
+            <option value="40" selected>40 phút / khách</option>
+            <option value="60">60 phút / khách</option>
+          </select>
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label-sm">Số điểm dừng</label>
+          <select id="missionMaxStops" class="form-select form-select-sm" onchange="changeMissionSettings()">
+            <option value="12">12 khách</option>
+            <option value="20" selected>20 khách</option>
+            <option value="30">30 khách</option>
+            <option value="0">Tất cả</option>
+          </select>
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label-sm">Ấp bắt đầu</label>
+          <select id="missionStartHamlet" class="form-select form-select-sm" onchange="changeMissionSettings()"><option value="">-- Tự động --</option></select>
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label-sm">Ấp giữa trưa</label>
+          <select id="missionMiddayHamlet" class="form-select form-select-sm" onchange="changeMissionSettings()"><option value="">-- Không chọn --</option></select>
+        </div>
+        <div class="col-6 col-md-2">
+          <label class="form-label-sm">Ấp kết thúc</label>
+          <select id="missionEndHamlet" class="form-select form-select-sm" onchange="changeMissionSettings()"><option value="">-- Tự động --</option></select>
+        </div>
+      </div>
+      <div class="small text-secondary mt-2" id="missionSyncNote">Đang tải dữ liệu...</div>
+      <div class="small text-secondary mt-1" id="missionLocationText">📍 Chưa lấy vị trí hiện tại.</div>
+    </div>
+
+    <div class="mission-card p-2 mb-2">
+      <div class="row g-2 text-center small fw-bold">
+        <div class="col-6 col-md-3"><div class="text-secondary">Tổng điểm dừng</div><div id="missionTotalStops" class="fs-6 text-primary">0</div></div>
+        <div class="col-6 col-md-3"><div class="text-secondary">Check mới (độ phủ)</div><div id="missionNewCount" class="fs-6 text-danger">0</div></div>
+        <div class="col-6 col-md-3"><div class="text-secondary">Ưu tiên thu tiền</div><div id="missionCollectCount" class="fs-6 text-success">0</div></div>
+        <div class="col-6 col-md-3"><div class="text-secondary">Quãng đường tuyến</div><div id="missionDistance" class="fs-6 text-dark">-- km</div></div>
+        <div class="col-12 border-top pt-1 fw-normal small" id="missionNextCheck">⏰ Chọn tuyến để xem giờ check kế tiếp.</div>
+        <div class="col-12 fw-normal small text-secondary" id="missionApproxNote"></div>
+      </div>
+    </div>
+
+    <div class="mission-card p-2 mb-2">
+      <div class="d-flex justify-content-between align-items-center mb-2">
+        <span class="fw-bold text-primary">🗺️ Bản đồ tuyến theo thứ tự 1, 2, 3…</span>
+        <span class="small text-secondary">Bấm marker để xem nhanh khách</span>
+      </div>
+      <div id="missionMap" class="mission-map"></div>
+    </div>
+
+    <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+      <div class="fw-bold">📋 Danh sách tuyến theo thứ tự (<span id="missionListCount">0</span>)</div>
+      <div class="small text-secondary">Bấm vào khách để xem ảnh, địa chỉ, GPS và mở Check / Phân loại</div>
+    </div>
+    <div id="missionList"><div class="text-center text-muted py-4">Đang tải dữ liệu...</div></div>
+  </div>
+
+  <div id="toast-container" class="position-fixed top-0 end-0 p-2" style="z-index: 1080;"></div>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="auth.js"></script>
+  <script src="api.js"></script>
+  <script src="offline.js"></script>
+  <script src="mission.js"></script>
+</body>
+</html>
