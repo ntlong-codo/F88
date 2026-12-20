@@ -169,6 +169,10 @@
     return (Number(v) || 0).toFixed(1) + ' km';
   }
 
+  function formatMoney(v) {
+    return Math.round(Number(v) || 0).toLocaleString('vi-VN') + ' đ';
+  }
+
   function formatTime(date) {
     return pad2(date.getHours()) + ':' + pad2(date.getMinutes());
   }
@@ -840,21 +844,42 @@
       var hamletSelect = document.getElementById(ref.selectId);
       if (hamletSelect) {
         var firstLabel = type === 'start' ? '-- Chọn ấp bắt đầu --' : (type === 'midday' ? '-- Chọn ấp giữa trưa --' : '-- Chọn ấp kết thúc --');
-        var selectHtml = '<option value="">' + firstLabel + (state[ref.communeField] && !pool.length ? ' (xã này chưa có ấp)' : '') + '</option>';
+        var communeNorm = state[ref.communeField] || '';
+        var communeEntry = communeNorm ? catalog.find(function (e) { return e.communeNorm === communeNorm; }) : null;
+        var firstValue = '';
+        if (communeNorm) {
+          firstValue = 'commune:' + communeNorm;
+          firstLabel = '-- Dùng cả xã' + (communeEntry && communeEntry.commune ? ' ' + communeEntry.commune : '') + ' (không chọn ấp) --';
+        } else if (communeNorm && !pool.length) {
+          firstLabel += ' (xã này chưa có ấp)';
+        }
+        var selectHtml = '<option value="' + escapeHtml(firstValue) + '">' + escapeHtml(firstLabel) + '</option>';
         pool.forEach(function (e) {
           selectHtml += '<option value="' + escapeHtml(e.key) + '">' + escapeHtml(e.label) + '</option>';
         });
         hamletSelect.innerHTML = selectHtml;
-        hamletSelect.value = pool.some(function (e) { return e.key === state[ref.keyField]; }) ? state[ref.keyField] : '';
+        hamletSelect.value = (pool.some(function (e) { return e.key === state[ref.keyField]; }) || state[ref.keyField] === firstValue)
+          ? state[ref.keyField]
+          : firstValue;
+        if (communeNorm && !state[ref.keyField]) {
+          state[ref.keyField] = firstValue;
+          state[ref.labelField] = 'Cả xã' + (communeEntry && communeEntry.commune ? ' ' + communeEntry.commune : '');
+        }
       }
       var inputEl = document.getElementById(ref.inputId);
       if (inputEl) {
-        var selectedEntry = catalog.find(function (e) { return e.key === state[ref.keyField]; });
-        if (selectedEntry) {
-          state[ref.labelField] = selectedEntry.label;
-          inputEl.value = selectedEntry.label;
-        } else if (!state[ref.labelField]) {
+        if (state[ref.keyField] && String(state[ref.keyField]).indexOf('commune:') === 0) {
           inputEl.value = '';
+          inputEl.placeholder = 'Đang dùng cả xã (gõ tên ấp để chọn cụ thể hơn)';
+        } else {
+          var selectedEntry = catalog.find(function (e) { return e.key === state[ref.keyField]; });
+          if (selectedEntry) {
+            state[ref.labelField] = selectedEntry.label;
+            inputEl.value = selectedEntry.label;
+          } else if (!state[ref.labelField]) {
+            inputEl.value = '';
+          }
+          inputEl.placeholder = type === 'start' ? 'Gõ tên ấp hoặc chọn...' : (type === 'midday' ? 'Gõ tên ấp (nghỉ trưa)...' : 'Gõ tên ấp (kết thúc)...');
         }
       }
     });
@@ -899,10 +924,18 @@
     if (!ref) return;
     var select = document.getElementById(ref.communeId);
     state[ref.communeField] = select ? (select.value || '') : '';
-    state[ref.keyField] = '';
-    state[ref.labelField] = '';
     var inputEl = document.getElementById(ref.inputId);
-    if (inputEl) inputEl.value = '';
+    if (state[ref.communeField]) {
+      // Chỉ chọn xã cũng dùng được làm điểm mốc (lấy tọa độ trung bình các ấp trong xã).
+      state[ref.keyField] = 'commune:' + state[ref.communeField];
+      var entry = (state.waypointCatalog || []).find(function (e) { return e.communeNorm === state[ref.communeField]; });
+      state[ref.labelField] = 'Cả xã' + (entry && entry.commune ? ' ' + entry.commune : '');
+      if (inputEl) inputEl.value = '';
+    } else {
+      state[ref.keyField] = '';
+      state[ref.labelField] = '';
+      if (inputEl) inputEl.value = '';
+    }
     refreshMissionWaypointControls();
     changeMissionSettings();
   }
@@ -917,8 +950,14 @@
     var ref = WAYPOINT_REFS[type];
     if (!ref) return;
     var key = resolveWaypointKey(type, value);
+    if (!key && String(value || '').trim() === '' && state[ref.communeField]) {
+      key = 'commune:' + state[ref.communeField];
+    }
     state[ref.keyField] = key;
-    if (key) {
+    if (key && String(key).indexOf('commune:') === 0) {
+      var communeEntry = (state.waypointCatalog || []).find(function (e) { return e.communeNorm === state[ref.communeField]; });
+      state[ref.labelField] = 'Cả xã' + (communeEntry && communeEntry.commune ? ' ' + communeEntry.commune : '');
+    } else if (key) {
       var entry = (state.waypointCatalog || []).find(function (e) { return e.key === key; });
       state[ref.labelField] = entry ? entry.label : value;
     } else {
@@ -938,10 +977,18 @@
     var select = document.getElementById(ref.selectId);
     var key = select ? (select.value || '') : '';
     state[ref.keyField] = key;
-    var entry = key ? (state.waypointCatalog || []).find(function (e) { return e.key === key; }) : null;
-    state[ref.labelField] = entry ? entry.label : '';
     var inputEl = document.getElementById(ref.inputId);
-    if (inputEl) inputEl.value = state[ref.labelField];
+    if (key && key.indexOf('commune:') === 0) {
+      var communeNorm = key.slice('commune:'.length);
+      state[ref.communeField] = communeNorm;
+      var communeEntry = (state.waypointCatalog || []).find(function (e) { return e.communeNorm === communeNorm; });
+      state[ref.labelField] = 'Cả xã' + (communeEntry && communeEntry.commune ? ' ' + communeEntry.commune : '');
+      if (inputEl) inputEl.value = '';
+    } else {
+      var entry = key ? (state.waypointCatalog || []).find(function (e) { return e.key === key; }) : null;
+      state[ref.labelField] = entry ? entry.label : '';
+      if (inputEl) inputEl.value = state[ref.labelField];
+    }
     changeMissionSettings();
   }
 
@@ -1041,9 +1088,24 @@
     var coordsByKey = {};
     hamletOptions.forEach(function (h) { coordsByKey[h.key] = h.coord; });
     catalog.forEach(function (e) { if (e.coord && !coordsByKey[e.key]) coordsByKey[e.key] = e.coord; });
+    // Tọa độ trung bình theo xã để hỗ trợ chỉ chọn xã (không chọn ấp cụ thể).
+    var communeCoordSums = {};
+    catalog.forEach(function (e) {
+      if (!e.communeNorm || !e.coord) return;
+      if (!communeCoordSums[e.communeNorm]) communeCoordSums[e.communeNorm] = { lat: 0, lng: 0, count: 0 };
+      communeCoordSums[e.communeNorm].lat += e.coord.lat;
+      communeCoordSums[e.communeNorm].lng += e.coord.lng;
+      communeCoordSums[e.communeNorm].count += 1;
+    });
     var routeKeys = hamletOptions.map(function (h) { return h.key; });
     function ensureRouteKey(k) {
-      if (k && coordsByKey[k] && routeKeys.indexOf(k) === -1) routeKeys.push(k);
+      if (!k) return;
+      if (String(k).indexOf('commune:') === 0) {
+        var cNorm = String(k).slice('commune:'.length);
+        var sum = communeCoordSums[cNorm];
+        if (sum && sum.count) coordsByKey[k] = { lat: sum.lat / sum.count, lng: sum.lng / sum.count };
+      }
+      if (coordsByKey[k] && routeKeys.indexOf(k) === -1) routeKeys.push(k);
     }
     var startKey = state.startByGps ? '' : state.startHamlet;
     var middayKey = state.middayHamlet;
