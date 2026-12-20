@@ -13,12 +13,21 @@
     .mission-map { height: 360px; border-radius: 10px; overflow: hidden; border: 1px solid #e2e8f0; }
     .route-item { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #fff; margin-bottom: 8px; cursor: pointer; }
     .route-item.is-open { border-color: #0d6efd; box-shadow: 0 0 0 2px rgba(13,110,253,.08); }
+    .route-item.route-item-checked { opacity: .58; background: #f8f9fa; }
+    .route-item.route-item-checked .route-label { filter: grayscale(.6); }
+    .route-item.route-item-checked .fw-bold,
+    .route-item.route-item-checked .text-primary { color: #6c757d !important; }
+    .route-item.route-item-checked.is-open { opacity: 1; background: #fff; }
+    .route-item.route-item-checked.is-open .fw-bold,
+    .route-item.route-item-checked.is-open .text-primary { color: inherit !important; }
     .route-detail { cursor: default; }
     .route-label { display: inline-flex; align-items: center; justify-content: center; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 800; color: #fff; white-space: nowrap; }
     .route-label-new { background: #0d6efd; }
+    .route-label-extra { background: #0d9488; }
     .route-label-collect { background: #198754; }
     .route-label-appt { background: #dc3545; }
     .route-label-upcoming { background: #6f42c1; }
+    .route-label-checked { background: #6c757d; }
     .route-label-0 { background: #0d6efd; }
     .route-label-1 { background: #198754; }
     .route-label-2 { background: #fd7e14; }

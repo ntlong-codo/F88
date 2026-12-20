@@ -192,6 +192,23 @@
     return count;
   }
 
+  function getCustomerCheckTypeInfo(customer) {
+    var checkGps = toText(getField(customer, ['Check_GPS']));
+    var checkAo = toText(getField(customer, ['Check_Ao']));
+    var hasAo = checkAo !== '';
+    var hasGps = checkGps !== '';
+    var total = getCustomerCheckCount(customer);
+    var parts = [];
+    if (hasAo) parts.push('Ảo');
+    if (hasGps) parts.push('GPS thật');
+    return {
+      total: total,
+      hasAo: hasAo,
+      hasGps: hasGps,
+      typeText: parts.join(' + ')
+    };
+  }
+
   function hasCheckedToday(customer) {
     var checkDate = parseDate(getField(customer, ['Check_Time']));
     if (!isSameToday(checkDate)) return false;
@@ -292,9 +309,12 @@
             coordLabel: s.coordLabel,
             coordApprox: s.coordApprox,
             score: s.score,
+            routeScore: s.routeScore,
             checkCount: s.checkCount,
             isNew: s.isNew,
             isCollect: s.isCollect,
+            isCheckExtra: s.isCheckExtra,
+            checkedToday: !!s.checkedToday,
             appointmentTodayOrOverdue: s.appointmentTodayOrOverdue,
             appointmentUpcoming: s.appointmentUpcoming,
             appointmentDateText: s.appointmentDateText,
@@ -348,12 +368,25 @@
       if (cbAppt) cbAppt.checked = state.includeUpcomingAppt;
       var byRow = {};
       state.allData.forEach(function (c, idx) { byRow[String(getCustomerRowIndex(c, idx + 2))] = c; });
-      state.stops = saved.stops.map(function (s) {
+      var restoredStops = saved.stops.map(function (s) {
         var fresh = byRow[String(s.rowIndex)];
         if (fresh) s.customer = fresh;
-        s.plannedTime = s.plannedTimeMs ? new Date(s.plannedTimeMs) : new Date();
+        s.plannedTime = s.plannedTimeMs ? new Date(s.plannedTimeMs) : null;
+        if (s.checkedToday == null) s.checkedToday = false;
+        if (s.score == null) s.score = 0;
+        if (s.routeScore == null) s.routeScore = s.score;
+        if (s.checkedToday) {
+          s.typeLabel = '✅ Đã check hôm nay';
+          s.colorClass = 'route-label-checked';
+          s.order = '';
+          s.plannedTime = null;
+          s.plannedText = 'Đã check';
+          s.hamletStopCount = 1;
+        }
         return s;
       });
+      state.stops = restoredStops.filter(function (s) { return !s.checkedToday; })
+        .concat(restoredStops.filter(function (s) { return s.checkedToday; }));
       state.routeBuilt = true;
       state.expandedRow = null;
       state.pendingResort = false;
@@ -786,10 +819,14 @@
     var collectPool = [];
     customers.forEach(function (item) {
       if (item.appointmentTodayOrOverdue || item.planToday || item.appointmentUpcoming) appointments.push(item);
-      else if (item.isNew) newPool.push(item);
+      else if (item.isNew || item.isCheckExtra) newPool.push(item);
       else collectPool.push(item);
     });
-    function byScore(a, b) { return b.score - a.score; }
+    function byScore(a, b) {
+      var sa = Number(a.routeScore != null ? a.routeScore : a.score) || 0;
+      var sb = Number(b.routeScore != null ? b.routeScore : b.score) || 0;
+      return sb - sa;
+    }
     appointments.sort(function (a, b) {
       var aDue = (a.appointmentTodayOrOverdue || a.planToday) ? 0 : 1;
       var bDue = (b.appointmentTodayOrOverdue || b.planToday) ? 0 : 1;
@@ -797,7 +834,7 @@
       if (a.appointmentUpcoming && b.appointmentUpcoming) {
         return (a.appointmentDate ? a.appointmentDate.getTime() : 0) - (b.appointmentDate ? b.appointmentDate.getTime() : 0);
       }
-      return b.score - a.score;
+      return byScore(a, b);
     });
     newPool.sort(byScore);
     collectPool.sort(byScore);
@@ -1058,23 +1095,15 @@
       if (!hInfo) return;
       var isSettled = toText(getField(c, ['Trang_thai_hd'])) === 'Đã tất toán';
       if (isSettled) return;
+      // Khách đã check hôm nay không đưa vào tuyến mới.
       if (hasCheckedToday(c)) return;
 
       var evalResult = (window.F88Priority && typeof window.F88Priority.evaluate === 'function')
         ? window.F88Priority.evaluate(c, context)
         : { score: 0, classification: { hdScore: 0, timNhaScore: 0, doKhoScore: 0 }, flags: {} };
       var checkCount = getCustomerCheckCount(c);
-      var appointment = parseDate(getField(c, ['Ngay_hen', 'NgayHen']));
-      var appointmentDiffDays = appointment ? Math.round((dateOnly(appointment) - dateOnly(new Date())) / 86400000) : null;
-      var apptTodayOrOverdue = appointment && appointmentDiffDays <= 0;
-      var apptUpcoming = !!(appointment && appointmentDiffDays > 0 && state.includeUpcomingAppt);
-      // Chưa bật "Check trước ngày hẹn": khách có hẹn tương lai chờ đúng ngày hẹn mới hiển thị.
-      if (appointment && appointmentDiffDays > 0 && !state.includeUpcomingAppt) return;
-      var planDate = parseDate(getField(c, ['kehoachngay', 'KehoachNgay']));
-      var planToday = !!(planDate && isSameToday(planDate));
-      var isNew = checkCount === 0;
-      var isCollect = evalResult.score >= 40 || evalResult.classification.hdScore >= 3;
-      if (!isNew && !isCollect && !apptTodayOrOverdue && !planToday && !apptUpcoming) return;
+      var name = toText(getField(c, ['Ten_khach_hang'])) || 'Khách hàng';
+      var noteText = toText(getField(c, ['Ghi_chu']));
 
       var coord = loc.gpsChinh || loc.gpsApNew || loc.gpsApOld;
       var coordLabel = '';
@@ -1093,13 +1122,28 @@
       }
       if (!coord) coordLabel = 'Chưa có GPS';
 
-      var name = toText(getField(c, ['Ten_khach_hang'])) || 'Khách hàng';
-      var noteText = toText(getField(c, ['Ghi_chu']));
+      var appointment = parseDate(getField(c, ['Ngay_hen', 'NgayHen']));
+      var appointmentDiffDays = appointment ? Math.round((dateOnly(appointment) - dateOnly(new Date())) / 86400000) : null;
+      var apptTodayOrOverdue = appointment && appointmentDiffDays <= 0;
+      var apptUpcoming = !!(appointment && appointmentDiffDays > 0 && state.includeUpcomingAppt);
+      // Chưa bật "Check trước ngày hẹn": khách có hẹn tương lai chờ đúng ngày hẹn mới hiển thị.
+      if (appointment && appointmentDiffDays > 0 && !state.includeUpcomingAppt) return;
+      var planDate = parseDate(getField(c, ['kehoachngay', 'KehoachNgay']));
+      var planToday = !!(planDate && isSameToday(planDate));
+      var isNew = checkCount === 0;
+      var isCollect = evalResult.score >= 40 || evalResult.classification.hdScore >= 3;
+      var isCheckExtra = checkCount === 1 && !isCollect;
+      // Điểm kéo khách vào tuyến có cộng ưu tiên theo số lần check (0 lần / mới 1 lần).
+      var checkBoost = checkCount === 0 ? 8 : (checkCount === 1 ? 4 : 0);
+      var routeScore = evalResult.score + checkBoost;
+      if (!isNew && !isCollect && !isCheckExtra && !apptTodayOrOverdue && !planToday && !apptUpcoming) return;
+
       var labelInfo = getMissionRouteLabelInfo({
         appointmentTodayOrOverdue: apptTodayOrOverdue,
         planToday: planToday,
         appointmentUpcoming: apptUpcoming,
-        isNew: isNew
+        isNew: isNew,
+        isCheckExtra: isCheckExtra
       });
       var typeLabel = labelInfo.typeLabel;
       var item = {
@@ -1114,16 +1158,20 @@
         coordLabel: coordLabel,
         coordApprox: !!(hInfo.approx && !loc.gpsChinh && !loc.gpsApNew && !loc.gpsApOld),
         score: evalResult.score,
+        routeScore: routeScore,
         evalResult: evalResult,
         checkCount: checkCount,
         isNew: isNew,
         isCollect: isCollect,
+        isCheckExtra: isCheckExtra,
+        checkedToday: false,
         appointmentTodayOrOverdue: apptTodayOrOverdue,
         appointmentUpcoming: apptUpcoming,
         appointmentDate: appointment,
         appointmentDateText: appointment ? appointment.toLocaleDateString('vi-VN') : '',
         planToday: planToday,
-        typeLabel: typeLabel
+        typeLabel: typeLabel,
+        colorClass: labelInfo.colorClass
       };
       if (!grouped[loc.hamletKey]) grouped[loc.hamletKey] = [];
       grouped[loc.hamletKey].push(item);
@@ -1237,13 +1285,14 @@
 
   function renderMissionStats() {
     var stops = state.stops || [];
-    var newCount = stops.filter(function (s) { return s.isNew; }).length;
-    var collectCount = stops.filter(function (s) { return s.isCollect || s.appointmentTodayOrOverdue || s.planToday; }).length;
-    var approxCount = stops.filter(function (s) { return s.coordApprox; }).length;
-    setText('missionTotalStops', String(stops.length));
+    var activeStops = stops.filter(function (s) { return !s.checkedToday; });
+    var newCount = activeStops.filter(function (s) { return s.isNew; }).length;
+    var collectCount = activeStops.filter(function (s) { return s.isCollect || s.appointmentTodayOrOverdue || s.planToday; }).length;
+    var approxCount = activeStops.filter(function (s) { return s.coordApprox; }).length;
+    setText('missionTotalStops', String(activeStops.length));
     setText('missionNewCount', String(newCount));
     setText('missionCollectCount', String(collectCount));
-    setText('missionDistance', stops.length ? formatKm(state.routeDistanceKm) : '-- km');
+    setText('missionDistance', activeStops.length ? formatKm(state.routeDistanceKm) : '-- km');
     setText('missionApproxNote', approxCount
       ? '⚠️ Có ' + approxCount + ' khách chưa có GPS riêng – đang dùng vị trí trung tâm xã / Ấp kế chưa GPS để dẫn đường (không dùng ấp chưa GPS làm điểm đầu tuyến).'
       : '');
@@ -1394,15 +1443,20 @@
     if (item.isNew) {
       return { typeLabel: '🆕 Check mới', colorClass: 'route-label-new', color: '#0d6efd' };
     }
+    if (item.isCheckExtra) {
+      return { typeLabel: '🔁 Check lần 2', colorClass: 'route-label-extra', color: '#0d9488' };
+    }
     return { typeLabel: '💰 Ưu tiên thu', colorClass: 'route-label-collect', color: '#198754' };
   }
 
   function getMissionStopColor(stop) {
     var map = {
       'route-label-new': '#0d6efd',
+      'route-label-extra': '#0d9488',
       'route-label-collect': '#198754',
       'route-label-appt': '#dc3545',
       'route-label-upcoming': '#6f42c1',
+      'route-label-checked': '#6c757d',
       'route-label-0': '#0d6efd',
       'route-label-1': '#198754',
       'route-label-2': '#fd7e14'
@@ -1539,6 +1593,9 @@
       var isOpen = Number(state.expandedRow) === Number(rowIndex);
       var loc = stop.loc || {};
       var photo = readPhoto(c, rowIndex);
+      var checkInfo = getCustomerCheckTypeInfo(c);
+      if (stop.checkCount > checkInfo.total) checkInfo.total = stop.checkCount;
+      var isChecked = !!stop.checkedToday;
       var gpsChinhText = loc.gpsChinh ? (loc.gpsChinh.lat.toFixed(6) + ', ' + loc.gpsChinh.lng.toFixed(6)) : '---';
       var gpsNewText = loc.gpsApNew ? (loc.gpsApNew.lat.toFixed(6) + ', ' + loc.gpsApNew.lng.toFixed(6)) : '---';
       var gpsOldText = loc.gpsApOld ? (loc.gpsApOld.lat.toFixed(6) + ', ' + loc.gpsApOld.lng.toFixed(6)) : '---';
@@ -1586,23 +1643,27 @@
         (contactName ? '<b>👤 Liên hệ:</b> ' + escapeHtml(contactName) : '') +
         '</div>';
       return '' +
-        '<div class="route-item' + (isOpen ? ' is-open' : '') + '" data-row="' + rowIndex + '" onclick="toggleMissionCustomer(' + rowIndex + ')">' +
+        '<div class="route-item' + (isOpen ? ' is-open' : '') + (isChecked ? ' route-item-checked' : '') + '" data-row="' + rowIndex + '" onclick="toggleMissionCustomer(' + rowIndex + ')">' +
           '<div class="d-flex align-items-center gap-2">' +
             '<span class="route-label ' + stop.colorClass + '">' + escapeHtml(stop.typeLabel) + '</span>' +
-            '<span class="fw-bold text-primary">#' + stop.order + '</span>' +
+            '<span class="fw-bold text-primary">' + ((isChecked && !stop.order) ? '✓' : '#' + stop.order) + '</span>' +
             '<div class="flex-grow-1 min-w-0">' +
               '<div class="d-flex align-items-center gap-1 flex-wrap">' +
                 '<span class="fw-bold text-primary text-truncate">' + escapeHtml(stop.name) + '</span>' +
+                (isChecked ? '<span class="badge bg-success text-white">✅ Đã check</span>' : '') +
                 (stop.hamletStopCount > 1 ? sameHamletBadge : '') +
                 (photo ? '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" title="Mở ảnh khách" onclick="event.stopPropagation(); openMissionPhotoModal(' + rowIndex + ')">📷</button>' : '') +
               '</div>' +
               '<div class="small text-secondary text-truncate" title="' + escapeHtml(shortAddress) + '">📍 ' + escapeHtml(shortAddress) + '</div>' +
-              '<div class="small text-secondary d-flex gap-2 flex-wrap">' +
-                '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + stop.checkCount + ' lần check</span>' +
-                (noteText ? '<span class="text-truncate" style="max-width:280px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
+              '<div class="small text-secondary d-flex gap-1 align-items-center flex-wrap">' +
+                '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + checkInfo.total + ' lần check</span>' +
+                (checkInfo.hasAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
+                (checkInfo.hasGps ? '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">📍 GPS thật</span>' : '') +
+                ((!checkInfo.hasAo && !checkInfo.hasGps && checkInfo.total > 0) ? '<span class="badge bg-light text-dark border">❔ Chưa rõ ảo/thật</span>' : '') +
+                (noteText ? '<span class="text-truncate" style="max-width:240px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
               '</div>' +
             '</div>' +
-            '<span class="route-time">⏰ ' + escapeHtml(stop.plannedText) + '</span>' +
+            '<span class="route-time">' + (isChecked ? '✅ ' : '⏰ ') + escapeHtml(stop.plannedText) + '</span>' +
             '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" onclick="event.stopPropagation(); toggleMissionCustomer(' + rowIndex + ')">' + (isOpen ? 'Đóng' : 'Mở') + '</button>' +
             '<span class="priority-chevron text-muted small">' + (isOpen ? '▴' : '▾') + '</span>' +
           '</div>' +
@@ -1633,7 +1694,7 @@
                 metricsLine +
                 (noteText ? '<div class="small mb-1 text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '') +
                 profileLine +
-                '<div class="small text-secondary mb-2">⭐ Điểm ưu tiên: <b>' + stop.score + '</b> • Check trong kỳ: <b>' + stop.checkCount + ' lần</b> • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
+                '<div class="small text-secondary mb-2">⭐ Điểm ưu tiên: <b>' + stop.score + '</b> • Điểm tuyến (gồm số lần check): <b>' + (stop.routeScore != null ? stop.routeScore : stop.score) + '</b> • Check trong kỳ: <b>' + checkInfo.total + ' lần</b>' + (checkInfo.typeText ? ' (' + escapeHtml(checkInfo.typeText) + ')' : '') + ' • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
                   (stop.appointmentUpcoming && stop.appointmentDateText ? ' • <span class="text-warning-emphasis fw-bold">📅 Check trước hẹn ' + escapeHtml(stop.appointmentDateText) + '</span>' : '') + '</div>' +
                 '<div class="d-flex gap-1 flex-wrap mb-2">' +
                   '<button type="button" class="btn btn-sm fw-bold text-white" style="background-color:#6f42c1;" onclick="performMissionCheck(' + rowIndex + ', \'AO\')">🛡️ Check Ảo</button>' +
@@ -1677,11 +1738,14 @@
     var colors = ['#0d6efd', '#198754', '#dc3545'];
     stops.forEach(function (stop) {
       if (!stop.coord) return;
+      var isTailChecked = stop.checkedToday && !stop.order;
       var color = getMissionStopColor(stop);
       var approxBorder = stop.coordApprox ? 'dashed' : 'solid';
+      var checkedStyle = stop.checkedToday ? 'opacity:.5;filter:grayscale(.65);' : '';
+      var badgeText = isTailChecked ? '✓' : stop.order;
       var icon = L.divIcon({
         className: 'route-number-marker',
-        html: '<div class="route-badge-alt" style="background:' + color + ';border-style:' + approxBorder + ';">' + stop.order + '</div>',
+        html: '<div class="route-badge-alt" style="background:' + color + ';border-style:' + approxBorder + ';' + checkedStyle + '">' + badgeText + '</div>',
         iconSize: [26, 26], iconAnchor: [13, 13]
       });
       var marker = L.marker([stop.coord.lat, stop.coord.lng], { icon: icon }).addTo(state.mapLayer);
@@ -1690,7 +1754,7 @@
       var rowIndex = stop.rowIndex;
       marker.bindPopup(
         '<div style="min-width:220px;font-size:12px;">' +
-          '<div class="fw-bold text-primary">#' + stop.order + ' • ' + escapeHtml(stop.name) + '</div>' +
+          '<div class="fw-bold text-primary">' + (stop.order ? '#' + stop.order + ' • ' : '') + escapeHtml(stop.name) + (stop.checkedToday ? ' <span class="badge bg-success">Đã check</span>' : '') + '</div>' +
           '<div>' + escapeHtml(stop.hamletInfo ? stop.hamletInfo.label : '') + '</div>' +
           '<div>⏰ ' + escapeHtml(stop.plannedText) + ' • ' + escapeHtml(stop.typeLabel) + '</div>' +
           '<div>🧭 ' + escapeHtml(stop.coordLabel || 'GPS') + (stop.hamletInfo && stop.hamletInfo.approx
@@ -1705,13 +1769,14 @@
           '</div>' +
         '</div>'
       );
-      latlngs.push([stop.coord.lat, stop.coord.lng]);
+      if (stop.order) latlngs.push([stop.coord.lat, stop.coord.lng]);
     });
     if (latlngs.length > 1) {
       L.polyline(latlngs, { color: '#0d6efd', weight: 4, opacity: 0.75 }).addTo(state.mapLayer);
     }
-    if (latlngs.length) {
-      var bounds = L.latLngBounds(latlngs);
+    var allCoords = stops.filter(function (s) { return !!s.coord; }).map(function (s) { return [s.coord.lat, s.coord.lng]; });
+    if (allCoords.length) {
+      var bounds = L.latLngBounds(allCoords);
       if (state.userLocation) bounds.extend([state.userLocation.lat, state.userLocation.lng]);
       state.map.fitBounds(bounds, { padding: [24, 24], maxZoom: 16 });
     } else if (state.userLocation) {
@@ -1732,9 +1797,9 @@
   function updateNextCheckInfo() {
     var el = document.getElementById('missionNextCheck');
     if (!el) return;
-    var stops = state.stops || [];
+    var stops = (state.stops || []).filter(function (s) { return !s.checkedToday; });
     if (!stops.length) {
-      el.textContent = '⏰ Chưa có tuyến để check.';
+      el.textContent = '✅ Đã check xong toàn bộ tuyến hôm nay.';
       return;
     }
     var now = Date.now();
@@ -1784,22 +1849,44 @@
   }
 
   function advanceMissionAfterCheck(previousOrder, checkedRowIndex) {
-    state.expandedRow = null;
-    buildMission();
     var stops = state.stops || [];
-    if (!stops.length) return;
-    var nextIndex = Math.min(Math.max(0, Number(previousOrder || 1) - 1), stops.length - 1);
-    var nextStop = stops[nextIndex];
-    if (!nextStop || Number(nextStop.rowIndex) === Number(checkedRowIndex)) {
-      nextIndex = Math.min(nextIndex + 1, stops.length - 1);
-      nextStop = stops[nextIndex];
+    var checkedStop = stops.find(function (s) { return Number(s.rowIndex) === Number(checkedRowIndex); });
+    if (checkedStop) {
+      checkedStop.checkedToday = true;
+      checkedStop.typeLabel = '✅ Đã check hôm nay';
+      checkedStop.colorClass = 'route-label-checked';
+      checkedStop.checkCount = getCustomerCheckCount(checkedStop.customer);
+      checkedStop.order = '';
+      checkedStop.plannedTime = null;
+      checkedStop.plannedText = 'Đã check';
+      checkedStop.hamletStopCount = 1;
+      var checkedIdx = stops.indexOf(checkedStop);
+      if (checkedIdx >= 0) {
+        stops.splice(checkedIdx, 1);
+        stops.push(checkedStop);
+      }
     }
-    state.expandedRow = nextStop.rowIndex;
+    var prevOrd = Number(previousOrder || 0);
+    var nextStop = null;
+    stops.forEach(function (s) {
+      if (s.checkedToday) return;
+      if (Number(s.order) > prevOrd && (!nextStop || Number(s.order) < Number(nextStop.order))) nextStop = s;
+    });
+    if (!nextStop) {
+      nextStop = stops.find(function (s) { return !s.checkedToday; }) || null;
+    }
+    state.expandedRow = nextStop ? nextStop.rowIndex : null;
+    renderMissionStats();
     renderMissionList();
-    setTimeout(function () {
-      var el = document.querySelector('#missionList .route-item[data-row="' + nextStop.rowIndex + '"]');
-      if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 80);
+    renderMissionMap();
+    updateNextCheckInfo();
+    saveMissionRoute();
+    if (nextStop) {
+      setTimeout(function () {
+        var el = document.querySelector('#missionList .route-item[data-row="' + nextStop.rowIndex + '"]');
+        if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 80);
+    }
   }
 
   function updateMissionCustomerField(rowIndex, fieldName, value) {
@@ -1871,6 +1958,8 @@
         type: type,
         absoluteCount: nextCount
       };
+      var beforePatch = {};
+      Object.keys(checkPatch).forEach(function (k) { beforePatch[k] = customer[k]; });
       Object.keys(checkPatch).forEach(function (k) { customer[k] = checkPatch[k]; });
       writeMissionCache();
       window.F88_API.post('updateCustomer', updatePayload).then(function () {
@@ -1886,6 +1975,11 @@
           advanceMissionAfterCheck(previousOrder, target);
           return;
         }
+        Object.keys(beforePatch).forEach(function (k) {
+          if (beforePatch[k] === undefined) delete customer[k];
+          else customer[k] = beforePatch[k];
+        });
+        renderMissionList();
         showToast('Check thất bại.', 'danger');
       });
     }
