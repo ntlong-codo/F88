@@ -591,7 +591,18 @@
         display = apNewRaw + ' (cũ: ' + apOldRaw + ')';
       }
       if (xaRaw && normalizePlace(xaRaw) !== normalizePlace(primaryAp)) display += ' • ' + xaRaw;
-      hamletInfos[hamletKey] = { key: hamletKey, name: primaryAp, label: display, commune: xaRaw, communeNorm: normalizeCommune(xaRaw), coord: known && known.coord ? known.coord : null, source: known && known.coord ? 'AP' : '' };
+      var isNoAp = !apNewRaw && !apOldRaw;
+      if (isNoAp && xaRaw) display = 'Chưa có ấp • ' + xaRaw;
+      hamletInfos[hamletKey] = {
+        key: hamletKey,
+        name: primaryAp,
+        label: display,
+        noAp: isNoAp,
+        commune: xaRaw,
+        communeNorm: normalizeCommune(xaRaw),
+        coord: known && known.coord ? known.coord : null,
+        source: known && known.coord ? 'AP' : ''
+      };
     }
     return { apNew: apNewRaw, apOld: apOldRaw, xa: xaRaw, hamletKey: hamletKey, gpsChinh: parseGpsCoord(getField(customer, ['GPS_Chinh'])), gpsApNew: parseGpsCoord(getField(customer, ['GPS_AP_NEW'])), gpsApOld: parseGpsCoord(getField(customer, ['GPS_AP_OLD'])) };
   }
@@ -617,10 +628,37 @@
         info.source = 'centroid khách';
       }
     });
-    // Ấp chưa có GPS: lấy ấp kế (ấp gần nhất đã biết tọa độ).
+    // Tính vị trí trung tâm từng xã từ các ấp/khách đã biết tọa độ.
+    var communePoints = {};
+    function addCommunePoint(communeNorm, coord) {
+      if (!communeNorm || !coord) return;
+      if (!communePoints[communeNorm]) communePoints[communeNorm] = { lat: 0, lng: 0, count: 0 };
+      communePoints[communeNorm].lat += coord.lat;
+      communePoints[communeNorm].lng += coord.lng;
+      communePoints[communeNorm].count += 1;
+    }
+    knownEntries.forEach(function (e) { addCommunePoint(e.communeNorm, e.coord); });
+    Object.keys(locationByIndex).forEach(function (rowKey) {
+      var loc = locationByIndex[rowKey];
+      var info = hamletInfos[loc.hamletKey];
+      var cn = info ? info.communeNorm : '';
+      var p = loc.gpsChinh || loc.gpsApNew || loc.gpsApOld;
+      addCommunePoint(cn, p);
+    });
+
+    // Ấp chưa có GPS / vùng chưa có ấp: ưu tiên dùng vị trí trung tâm xã.
     Object.keys(hamletInfos).forEach(function (key) {
       var info = hamletInfos[key];
       if (info.coord) return;
+      var center = info.communeNorm ? communePoints[info.communeNorm] : null;
+      if (center && center.count) {
+        info.coord = { lat: center.lat / center.count, lng: center.lng / center.count };
+        info.approx = true;
+        info.approxCommuneCenter = true;
+        info.approxNeighbor = '';
+        info.source = info.noAp ? 'Chưa có ấp – trung tâm xã' : 'Ấp kế chưa GPS – trung tâm xã';
+        return;
+      }
       var ref = state.userLocation;
       if (!ref) {
         Object.keys(locationByIndex).forEach(function (rowKey) {
@@ -631,19 +669,26 @@
           if (p) ref = p;
         });
       }
-      var sameCommuneEntries = info.communeNorm
-        ? entriesWithCoord.filter(function (e) { return e.communeNorm && e.communeNorm === info.communeNorm; })
-        : [];
-      var pool = sameCommuneEntries.length ? sameCommuneEntries : entriesWithCoord;
-      var nearest = findNearestEntries(ref, pool)[0];
-      if (nearest) {
-        info.coord = { lat: nearest.coord.lat, lng: nearest.coord.lng };
+      if (ref) {
+        var nearest = findNearestEntries(ref, entriesWithCoord)[0];
+        if (nearest) {
+          info.coord = { lat: nearest.coord.lat, lng: nearest.coord.lng };
+          info.approx = true;
+          info.approxNeighbor = nearest.name;
+          info.approxSameCommune = false;
+          info.source = 'Ấp kế chưa GPS (gần ' + nearest.name + ')';
+          return;
+        }
+      }
+      // Không có cả vị trí tham chiếu: lấy trung bình các ấp đã biết (không lấy ấp đầu danh sách).
+      if (entriesWithCoord.length) {
+        var avgLat = entriesWithCoord.reduce(function (s, e) { return s + e.coord.lat; }, 0) / entriesWithCoord.length;
+        var avgLng = entriesWithCoord.reduce(function (s, e) { return s + e.coord.lng; }, 0) / entriesWithCoord.length;
+        info.coord = { lat: avgLat, lng: avgLng };
         info.approx = true;
-        info.approxNeighbor = nearest.name;
-        info.approxSameCommune = sameCommuneEntries.length > 0;
-        info.source = sameCommuneEntries.length
-          ? 'Ấp kế chưa GPS (cùng xã – gần ' + nearest.name + ')'
-          : 'Ấp kế chưa GPS (gần ' + nearest.name + ')';
+        info.approxCommuneCenter = false;
+        info.approxNeighbor = '';
+        info.source = 'Ấp kế chưa GPS – trung tâm các ấp đã biết';
       }
     });
   }
@@ -1038,7 +1083,13 @@
       else if (loc.gpsApOld) coordLabel = 'GPS ấp cũ';
       if (!coord && hInfo.coord) {
         coord = hInfo.coord;
-        coordLabel = hInfo.approx ? 'Ấp kế chưa GPS' : 'GPS ấp';
+        if (hInfo.approx) {
+          coordLabel = hInfo.approxCommuneCenter
+            ? (hInfo.noAp ? 'Chưa có ấp – trung tâm xã' : 'Ấp kế chưa GPS – trung tâm xã')
+            : 'Ấp kế chưa GPS';
+        } else {
+          coordLabel = 'GPS ấp';
+        }
       }
       if (!coord) coordLabel = 'Chưa có GPS';
 
@@ -1123,6 +1174,20 @@
       ? state.userLocation
       : ((startKey && coordsByKey[startKey]) || state.userLocation || (hamletOptions[0] ? hamletOptions[0].coord : null));
     var hamletOrder = orderHamlets(routeKeys, coordsByKey, startPoint, startKey, middayKey, endKey);
+    // Không để ấp chưa có GPS (ước lượng theo trung tâm xã) đứng đầu tuyến nếu còn ấp có GPS thật.
+    if (hamletOrder.length > 1) {
+      var firstHamletInfo = hamletInfos[hamletOrder[0]];
+      if (firstHamletInfo && firstHamletInfo.approx) {
+        var firstRealPos = hamletOrder.findIndex(function (k) {
+          var inf = hamletInfos[k];
+          return inf && !inf.approx;
+        });
+        if (firstRealPos > 0) {
+          var realKey = hamletOrder.splice(firstRealPos, 1)[0];
+          hamletOrder.unshift(realKey);
+        }
+      }
+    }
 
     var maxStops = Number(state.maxStops) || 0;
     var stops = [];
@@ -1180,7 +1245,7 @@
     setText('missionCollectCount', String(collectCount));
     setText('missionDistance', stops.length ? formatKm(state.routeDistanceKm) : '-- km');
     setText('missionApproxNote', approxCount
-      ? '⚠️ Có ' + approxCount + ' khách chưa có GPS riêng – đang dùng Ấp kế chưa GPS (ấp gần nhất, ưu tiên cùng xã) để dẫn đường (xem trong từng khách).'
+      ? '⚠️ Có ' + approxCount + ' khách chưa có GPS riêng – đang dùng vị trí trung tâm xã / Ấp kế chưa GPS để dẫn đường (không dùng ấp chưa GPS làm điểm đầu tuyến).'
       : '');
   }
 
@@ -1559,7 +1624,11 @@
                 '<div class="route-gps-line mb-1"><b>🛰️ GPS chính:</b> ' + escapeHtml(gpsChinhText) + ' • <b>GPS ấp mới:</b> ' + escapeHtml(gpsNewText) + ' • <b>GPS ấp cũ:</b> ' + escapeHtml(gpsOldText) + '</div>' +
                 '<div class="route-gps-line mb-1"><b>🧭 Điểm đến tuyến:</b> ' + escapeHtml(destText) +
                   ' <span class="badge ' + (stop.coordApprox ? 'bg-warning text-dark' : 'bg-success-subtle text-success-emphasis border border-success-subtle') + '">' + escapeHtml(stop.coordLabel || 'Chưa có GPS') + '</span>' +
-                  (stop.hamletInfo && stop.hamletInfo.approx ? ' <span class="small text-warning-emphasis">gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') + (stop.hamletInfo.approxSameCommune ? ' (cùng xã)' : '') + '</span>' : '') +
+                  (stop.hamletInfo && stop.hamletInfo.approx
+                    ? (stop.hamletInfo.approxCommuneCenter
+                        ? ' <span class="small text-warning-emphasis">trung tâm xã' + (stop.hamletInfo.commune ? ' ' + escapeHtml(stop.hamletInfo.commune) : '') + '</span>'
+                        : ' <span class="small text-warning-emphasis">gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') + (stop.hamletInfo.approxSameCommune ? ' (cùng xã)' : '') + '</span>')
+                    : '') +
                 '</div>' +
                 metricsLine +
                 (noteText ? '<div class="small mb-1 text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '') +
@@ -1624,7 +1693,9 @@
           '<div class="fw-bold text-primary">#' + stop.order + ' • ' + escapeHtml(stop.name) + '</div>' +
           '<div>' + escapeHtml(stop.hamletInfo ? stop.hamletInfo.label : '') + '</div>' +
           '<div>⏰ ' + escapeHtml(stop.plannedText) + ' • ' + escapeHtml(stop.typeLabel) + '</div>' +
-          '<div>🧭 ' + escapeHtml(stop.coordLabel || 'GPS') + (stop.hamletInfo && stop.hamletInfo.approx ? ' • gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') : '') + '</div>' +
+          '<div>🧭 ' + escapeHtml(stop.coordLabel || 'GPS') + (stop.hamletInfo && stop.hamletInfo.approx
+            ? (stop.hamletInfo.approxCommuneCenter ? ' • trung tâm xã' : ' • gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || ''))
+            : '') + '</div>' +
           '<div class="small text-secondary">Điều hướng ưu tiên: ' + escapeHtml(nav && nav.label ? nav.label : 'GPS') + '</div>' +
           '<div class="d-flex flex-wrap gap-1 mt-2">' +
             '<button type="button" class="btn btn-sm fw-bold text-white" style="background-color:#6f42c1;" onclick="performMissionCheck(' + rowIndex + ', \'AO\')">🛡️ Check Ảo</button>' +
