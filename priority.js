@@ -12,7 +12,8 @@
     paymentPeriodsData: null,
     currentPage: 1,
     pageSize: 20,
-    lastListSignature: ''
+    lastListSignature: '',
+    expandedRowIndex: null
   };
 
   var sourceState = {
@@ -1145,6 +1146,7 @@
     var signature = (showSettled ? '1' : '0') + '|' + keyword;
     if (priorityState.lastListSignature !== signature) {
       priorityState.currentPage = 1;
+      priorityState.expandedRowIndex = null;
       priorityState.lastListSignature = signature;
     }
     var pageSize = Number(priorityState.pageSize) || 20;
@@ -1197,33 +1199,163 @@
       var extraInfoHtml = extraInfoParts.length
         ? '<div class="small text-secondary mb-1">' + extraInfoParts.join(' • ') + '</div>'
         : '';
+      var rowIndex = Number(c.rowIndex || c['rowIndex'] || 0) || 0;
+      var isOpen = Number(priorityState.expandedRowIndex) === Number(rowIndex) && rowIndex > 0;
+      var summaryAp = getField(c, ['WARD_HO_KHAU_AP_NEW']) || getField(c, ['WARD_HO_KHAU_AP_OLD']) || '';
+      var summaryXa = getField(c, ['WARD_HO_KHAU']) || getField(c, ['WARD_TAM_TRU']) || '';
+      var compactAddress = [summaryAp, summaryXa].filter(Boolean).join(' • ') || address || '---';
 
       return '' +
-        '<div class="priority-item ' + item.tier + '">' +
-          '<div class="d-flex align-items-start gap-2">' +
+        '<div class="priority-item ' + item.tier + (isOpen ? ' is-open' : '') + '" data-row="' + rowIndex + '" onclick="togglePriorityCustomer(' + rowIndex + ')">' +
+          '<div class="d-flex align-items-center gap-2">' +
             '<span class="priority-rank">#' + item.rank + '</span>' +
             '<div class="flex-grow-1 min-w-0">' +
-              '<div class="d-flex justify-content-between align-items-start gap-2 flex-wrap">' +
-                '<div class="fw-bold text-primary">' + escapeHtml(name) + (info.isSettled ? ' <span class="badge bg-secondary">Đã tất toán</span>' : '') + '</div>' +
-                '<div class="small fw-bold text-success">' + (paid > 0 ? '💵 ' + escapeHtml(formatMoney(paid)) : '<span class="text-muted fw-normal">Chưa thanh toán</span>') + '</div>' +
+              '<div class="d-flex justify-content-between align-items-center gap-2">' +
+                '<div class="fw-bold text-primary text-truncate">' + escapeHtml(name) + (info.isSettled ? ' <span class="badge bg-secondary">Đã tất toán</span>' : '') + '</div>' +
+                '<span class="priority-chevron text-muted small">' + (isOpen ? '▴' : '▾') + '</span>' +
               '</div>' +
-              '<div class="small text-secondary mb-1">HĐ: ' + escapeHtml(soHd) + ' • ' + callHtml + '</div>' +
-              '<div class="small text-secondary mb-1">📍 ' + escapeHtml(address) + '</div>' +
-              extraInfoHtml +
-              '<div class="mb-1">' + tagsHtml + '</div>' +
-              '<div class="small text-secondary">' +
-                '<span class="me-2">HĐ: <strong>' + escapeHtml(info.hd || '—') + '</strong></span>' +
-                '<span class="me-2">Tìm nhà: <strong>' + escapeHtml(info.timNha || '—') + '</strong></span>' +
-                '<span class="me-2">Khó: <strong>' + escapeHtml(info.doKho || '—') + '</strong></span>' +
-                '<span class="me-2">Check: <strong>' + item.checkCount + ' lần</strong></span>' +
-                (appointmentText ? '<span class="me-2">Hẹn: <strong>' + escapeHtml(appointmentText) + '</strong></span>' : '') +
-                (planText ? '<span class="me-2">KH: <strong>' + escapeHtml(planText) + '</strong></span>' : '') +
-              '</div>' +
+              '<div class="small text-secondary text-truncate">📍 ' + escapeHtml(compactAddress) + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div class="priority-detail-wrap ' + (isOpen ? '' : 'd-none') + ' mt-2" onclick="event.stopPropagation()">' +
+            '<div class="d-flex justify-content-between align-items-start gap-2 flex-wrap mb-1">' +
+              '<div class="small text-secondary">HĐ: ' + escapeHtml(soHd) + ' • ' + callHtml + '</div>' +
+              '<div class="small fw-bold text-success">' + (paid > 0 ? '💵 ' + escapeHtml(formatMoney(paid)) : '<span class="text-muted fw-normal">Chưa thanh toán</span>') + '</div>' +
+            '</div>' +
+            '<div class="small text-secondary mb-1">📍 ' + escapeHtml(address) + '</div>' +
+            extraInfoHtml +
+            '<div class="mb-1">' + tagsHtml + '</div>' +
+            '<div class="small text-secondary mb-1">' +
+              '<span class="me-2">HĐ: <strong>' + escapeHtml(info.hd || '—') + '</strong></span>' +
+              '<span class="me-2">Tìm nhà: <strong>' + escapeHtml(info.timNha || '—') + '</strong></span>' +
+              '<span class="me-2">Khó: <strong>' + escapeHtml(info.doKho || '—') + '</strong></span>' +
+              '<span class="me-2">Check: <strong>' + item.checkCount + ' lần</strong></span>' +
+              (appointmentText ? '<span class="me-2">Hẹn: <strong>' + escapeHtml(appointmentText) + '</strong></span>' : '') +
+              (planText ? '<span class="me-2">KH: <strong>' + escapeHtml(planText) + '</strong></span>' : '') +
+            '</div>' +
+            '<div class="priority-classify-wrap mt-2 pt-2 border-top">' +
+              '<div class="small fw-bold text-secondary mb-1">🏷️ Phân loại khách hàng (chọn để cập nhật):</div>' +
+              '<div class="row g-2">' + buildPriorityClassifySelects(c, rowIndex) + '</div>' +
             '</div>' +
           '</div>' +
         '</div>';
     }).join('');
     renderPriorityPagination(displayList.length);
+  }
+
+  function buildPriorityClassifySelects(customer, rowIndex) {
+    function selectHtml(label, fieldName, options, currentValue) {
+      var cur = String(currentValue == null ? '' : currentValue).trim();
+      var optionsHtml = options.map(function (opt) {
+        var value = opt[0];
+        var text = opt[1];
+        var selected = cur === value ? ' selected' : '';
+        return '<option value="' + escapeHtml(value) + '"' + selected + '>' + escapeHtml(text) + '</option>';
+      }).join('');
+      return '<div class="col-12 col-md-6">' +
+        '<label class="form-label small fw-bold text-secondary mb-1">' + escapeHtml(label) + '</label>' +
+        '<select class="form-select form-select-sm" onclick="event.stopPropagation()" onchange="updatePriorityCustomerField(' + rowIndex + ', \'' + fieldName + '\', this.value)">' +
+          optionsHtml +
+        '</select>' +
+      '</div>';
+    }
+
+    var profile = getProfileInfo(customer);
+    var timNha = getField(customer, ['Trang_thai_tim_nha']) || 'Chưa tìm';
+    var hd = getField(customer, ['Trang_thai_hd']) || 'Chưa biết';
+    var doKho = getField(customer, ['Muc_do_kho']) || 'Chưa biết';
+    return [
+      selectHtml('Tìm nhà (độ tiếp cận)', 'Trang_thai_tim_nha', [
+        ['Chưa tìm', '⚪ Chưa tìm'],
+        ['Đã tới Ấp', '🟢 Đã tới Ấp'],
+        ['Bỏ địa phương', '🟡 Bỏ địa phương'],
+        ['Có người biết', '🔵 Có người biết'],
+        ['Gặp người thân', '🟣 Gặp người thân'],
+        ['Gặp khách hàng', '🟠 Gặp khách hàng']
+      ], timNha),
+      selectHtml('Khả năng thanh toán', 'Trang_thai_hd', [
+        ['Chưa biết', '⚪ Chưa biết'],
+        ['Ăn Giựt', '⛔ Ăn Giựt'],
+        ['Mất khả năng TT', '🔴 Mất khả năng TT'],
+        ['Không liên lạc được/Né tránh', '📵 Không liên lạc được/Né tránh'],
+        ['Đang kẹt tiền', '🟠 Đang kẹt tiền'],
+        ['Có khả năng', '🟢 Có khả năng'],
+        ['Hẹn Thanh Toán', '🔵 Hẹn Thanh Toán'],
+        ['Nhiều khả năng(Hẹn)', '🟣 Nhiều khả năng(Hẹn)'],
+        ['Đã tất toán', '✅ Đã tất toán']
+      ], hd),
+      selectHtml('Mức độ khó', 'Muc_do_kho', [
+        ['Chưa biết', '⚪ Chưa biết'],
+        ['Dễ làm việc', '🟢 Dễ làm việc'],
+        ['Trung lập', '🟡 Trung lập'],
+        ['Khó Tính', '🟠 Khó Tính'],
+        ['Không hợp tác', '🔴 Không hợp tác'],
+        ['Bạo lực', '⛔ Bạo lực']
+      ], doKho),
+      selectHtml('Tình trạng xe', 'Tinh_trang_xe', [
+        ['Đã bán xe', '🚗 Đã bán xe (trừ điểm nhiều nhất)'],
+        ['Mất xe', '🚗 Mất xe (trừ điểm)'],
+        ['Chưa biết', '— Chưa biết —'],
+        ['Bị công an giữ xe', '🚓 Bị công an giữ xe'],
+        ['Còn xe', '🚗 Còn xe (cộng điểm)'],
+        ['Thấy xe ở nhà', '🚗🔥 Thấy xe ở nhà (cộng nhiều nhất)']
+      ], profile.xeStatus || 'Chưa biết'),
+      selectHtml('Lý do khó', 'Ly_do_kho', [
+        ['', '— Chưa có —'],
+        ['Không có nhà / Địa chỉ sai', '🏚️ Không có nhà / Địa chỉ sai'],
+        ['Né tránh / Không liên lạc được', '📵 Né tránh / Không liên lạc được'],
+        ['Tranh chấp / Pháp lý', '⚖️ Tranh chấp / Pháp lý'],
+        ['Không có khả năng tài chính', '💸 Không có khả năng tài chính'],
+        ['Thái độ chống đối', '😠 Thái độ chống đối'],
+        ['Khác', 'Khác']
+      ], profile.lyDoKho || '')
+    ].join('');
+  }
+
+  function togglePriorityCustomer(rowIndex) {
+    var target = Number(rowIndex);
+    if (!target) return;
+    var isSame = Number(priorityState.expandedRowIndex) === target;
+    priorityState.expandedRowIndex = isSame ? null : target;
+    var items = document.querySelectorAll('#priorityList .priority-item');
+    Array.prototype.forEach.call(items, function (item) {
+      var row = Number(item.getAttribute('data-row'));
+      var open = !isSame && row === target;
+      item.classList.toggle('is-open', open);
+      var detail = item.querySelector('.priority-detail-wrap');
+      if (detail) detail.classList.toggle('d-none', !open);
+      var chevron = item.querySelector('.priority-chevron');
+      if (chevron) chevron.textContent = open ? '▴' : '▾';
+    });
+  }
+
+  function updatePriorityCustomerField(rowIndex, fieldName, value) {
+    var target = Number(rowIndex);
+    var customer = (priorityState.allData || []).find(function (c) {
+      return Number(c.rowIndex || c['rowIndex'] || 0) === target;
+    });
+    if (!customer) return;
+    var oldValue = customer[fieldName];
+    customer[fieldName] = value;
+    renderPriorityList();
+    if (!window.F88_API || typeof window.F88_API.post !== 'function') return;
+    var payload = { rowIndex: target, monthTab: priorityState.selectedMonth, data: {} };
+    payload.data[fieldName] = value;
+    window.F88_API.post('updateCustomer', payload).then(function () {
+      writeCache(priorityState.selectedMonth, priorityState.allData);
+      showToast('Đã cập nhật phân loại.', 'success');
+    }).catch(function (error) {
+      console.error(error);
+      if (window.F88Offline && typeof window.F88Offline.isNetworkError === 'function' && window.F88Offline.isNetworkError(error)) {
+        writeCache(priorityState.selectedMonth, priorityState.allData);
+        window.F88Offline.enqueue({ kind: 'updateCustomer', payload: payload });
+        showToast('Mất mạng: đã lưu phân loại trên máy, sẽ đồng bộ sau.', 'warning');
+        return;
+      }
+      customer[fieldName] = oldValue;
+      renderPriorityList();
+      showToast('Không cập nhật được phân loại.', 'danger');
+    });
   }
 
   function renderPriorityPagination(totalItems) {
@@ -1263,6 +1395,7 @@
 
   function goToPriorityPage(page) {
     priorityState.currentPage = Number(page) || 1;
+    priorityState.expandedRowIndex = null;
     renderPriorityList();
     var listEl = document.getElementById('priorityList');
     if (listEl && typeof listEl.scrollIntoView === 'function') {
@@ -1455,6 +1588,7 @@
     sourceState.previousRows = null;
     priorityState.currentPage = 1;
     priorityState.lastListSignature = '';
+    priorityState.expandedRowIndex = null;
     var targetInput = document.getElementById('priorityMoneyTarget');
     if (targetInput) targetInput.value = String(loadMoneyTarget(month));
     loadPriorityData(month);
@@ -1511,6 +1645,8 @@
   window.savePriorityMoneyTarget = savePriorityMoneyTarget;
   window.renderPriorityList = renderPriorityList;
   window.goToPriorityPage = goToPriorityPage;
+  window.togglePriorityCustomer = togglePriorityCustomer;
+  window.updatePriorityCustomerField = updatePriorityCustomerField;
   window.renderSourceCustomerSection = renderSourceCustomerSection;
   window.togglePriorityKpiConfig = togglePriorityKpiConfig;
   window.savePriorityKpiSettings = savePriorityKpiSettings;
