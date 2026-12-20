@@ -1,6 +1,7 @@
 (function () {
   var MISSION_CACHE_PREFIX = 'f88_mission_cache_';
   var PHOTO_PREFIX = 'f88_mission_photo_';
+  var AP_CACHE_KEY = 'f88_ap_list_cache_v1';
 
   var state = {
     months: [],
@@ -12,10 +13,18 @@
     userLocation: null,
     intervalMinutes: 40,
     maxStops: 20,
+    startByGps: true,
     startHamlet: '',
+    startCommune: '',
+    startLabel: '',
     middayHamlet: '',
+    middayCommune: '',
+    middayLabel: '',
     endHamlet: '',
+    endCommune: '',
+    endLabel: '',
     hamletOptions: [],
+    waypointCatalog: [],
     stops: [],
     expandedRow: null,
     pendingResort: false,
@@ -105,6 +114,15 @@
       .toLowerCase().replace(/[^a-z0-9]/g, '');
   }
 
+  function normalizeCommune(v) {
+    var s = String(v == null ? '' : v)
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd').replace(/Đ/g, 'D')
+      .trim().toLowerCase();
+    s = s.replace(/^(xa|phuong|thi tran|tt|p)[\s.,]+/i, '');
+    return s.replace(/[^a-z0-9]/g, '');
+  }
+
   function parseDate(value) {
     if (window.F88Priority && typeof window.F88Priority.parseDate === 'function') {
       return window.F88Priority.parseDate(value);
@@ -190,6 +208,22 @@
     });
   }
 
+  function readApCache() {
+    try {
+      var raw = localStorage.getItem(AP_CACHE_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.apNew) || !Array.isArray(parsed.apOld)) return null;
+      return parsed;
+    } catch (e) { return null; }
+  }
+
+  function writeApCache(apNew, apOld) {
+    try {
+      localStorage.setItem(AP_CACHE_KEY, JSON.stringify({ updatedAt: Date.now(), apNew: apNew || [], apOld: apOld || [] }));
+    } catch (e) {}
+  }
+
   function readMissionCache(month) {
     try {
       var raw = localStorage.getItem(MISSION_CACHE_PREFIX + month);
@@ -263,7 +297,17 @@
     var monthKey = state.selectedMonth;
     return Promise.all([
       window.F88_API.fetch('getData', { month: monthKey }),
-      window.F88_API.fetch('getApData').catch(function () { return {}; }),
+      window.F88_API.fetch('getApData').then(function (res) {
+        if (res && (Array.isArray(res.ap_new) || Array.isArray(res.ap_old))) {
+          writeApCache(res.ap_new || [], res.ap_old || []);
+          return res;
+        }
+        var cached = readApCache();
+        return cached ? { ap_new: cached.apNew, ap_old: cached.apOld } : {};
+      }).catch(function () {
+        var cached = readApCache();
+        return cached ? { ap_new: cached.apNew, ap_old: cached.apOld } : {};
+      }),
       window.F88_API.fetch('paymentPeriods').catch(function () { return {}; })
     ]).then(function (results) {
       var dataRes = results[0] || {};
@@ -272,6 +316,13 @@
       state.allData = Array.isArray(dataRes.data) ? dataRes.data : [];
       state.apNew = Array.isArray(apRes.ap_new) ? apRes.ap_new : [];
       state.apOld = Array.isArray(apRes.ap_old) ? apRes.ap_old : [];
+      if ((!state.apNew.length && !state.apOld.length)) {
+        var cachedAp = readApCache();
+        if (cachedAp) {
+          state.apNew = cachedAp.apNew || [];
+          state.apOld = cachedAp.apOld || [];
+        }
+      }
       if (periodRes && periodRes.success !== false && periodRes.byContract) {
         state.paymentPeriodsData = periodRes;
         applyPaymentPeriodsToRows(state.allData, periodRes);
@@ -325,41 +376,39 @@
   // ---------- AP / hamlet GPS resolution ----------
   function buildKnownApEntries() {
     var entries = [];
+    function upsertEntry(name, commune, coord) {
+      if (!name) return;
+      var norm = normalizePlace(name);
+      if (!norm) return;
+      var communeNorm = normalizeCommune(commune || '');
+      var existing = entries.find(function (e) { return e.norm === norm && e.communeNorm === communeNorm; }) ||
+        entries.find(function (e) { return e.norm === norm && !e.communeNorm; }) ||
+        entries.find(function (e) { return e.norm === norm; });
+      if (existing) {
+        if (!existing.coord && coord) existing.coord = coord;
+        if (!existing.commune && commune) { existing.commune = commune; existing.communeNorm = communeNorm; }
+      } else {
+        entries.push({ name: name, norm: norm, commune: commune || '', communeNorm: communeNorm, coord: coord || null });
+      }
+    }
     function addRows(rows) {
       (rows || []).forEach(function (row) {
         var name = toText(getField(row, ['ap', 'AP']));
+        var commune = toText(getField(row, ['xaphuong', 'Xa', 'xa', 'commune']));
         var coord = parseGpsCoord(getField(row, ['gps', 'GPS', 'Gps']));
-        if (!name) return;
-        var norm = normalizePlace(name);
-        if (!norm) return;
-        var existing = entries.find(function (e) { return e.norm === norm; });
-        if (existing) {
-          if (!existing.coord && coord) existing.coord = coord;
-        } else {
-          entries.push({ name: name, norm: norm, coord: coord });
-        }
+        upsertEntry(name, commune, coord);
       });
     }
     addRows(state.apNew);
     addRows(state.apOld);
     state.allData.forEach(function (c) {
+      var commune = toText(getField(c, ['WARD_HO_KHAU'])) || toText(getField(c, ['WARD_TAM_TRU']));
       var apNew = toText(getField(c, ['WARD_HO_KHAU_AP_NEW']));
       var apOld = toText(getField(c, ['WARD_HO_KHAU_AP_OLD']));
       var gNew = parseGpsCoord(getField(c, ['GPS_AP_NEW']));
       var gOld = parseGpsCoord(getField(c, ['GPS_AP_OLD']));
-      var pairs = [[apNew, gNew], [apOld, gOld]];
-      pairs.forEach(function (pair) {
-        var name = pair[0], coord = pair[1];
-        if (!name || !coord) return;
-        var norm = normalizePlace(name);
-        if (!norm) return;
-        var existing = entries.find(function (e) { return e.norm === norm; });
-        if (existing) {
-          if (!existing.coord) existing.coord = coord;
-        } else {
-          entries.push({ name: name, norm: norm, coord: coord });
-        }
-      });
+      upsertEntry(apNew, commune, gNew);
+      upsertEntry(apOld, commune, gOld);
     });
     return entries;
   }
@@ -405,7 +454,7 @@
         display = apNewRaw + ' (cũ: ' + apOldRaw + ')';
       }
       if (xaRaw && normalizePlace(xaRaw) !== normalizePlace(primaryAp)) display += ' • ' + xaRaw;
-      hamletInfos[hamletKey] = { key: hamletKey, name: primaryAp, label: display, coord: known && known.coord ? known.coord : null, source: known && known.coord ? 'AP' : '' };
+      hamletInfos[hamletKey] = { key: hamletKey, name: primaryAp, label: display, commune: xaRaw, communeNorm: normalizeCommune(xaRaw), coord: known && known.coord ? known.coord : null, source: known && known.coord ? 'AP' : '' };
     }
     return { apNew: apNewRaw, apOld: apOldRaw, xa: xaRaw, hamletKey: hamletKey, gpsChinh: parseGpsCoord(getField(customer, ['GPS_Chinh'])), gpsApNew: parseGpsCoord(getField(customer, ['GPS_AP_NEW'])), gpsApOld: parseGpsCoord(getField(customer, ['GPS_AP_OLD'])) };
   }
@@ -445,12 +494,19 @@
           if (p) ref = p;
         });
       }
-      var nearest = findNearestEntries(ref, entriesWithCoord)[0];
+      var sameCommuneEntries = info.communeNorm
+        ? entriesWithCoord.filter(function (e) { return e.communeNorm && e.communeNorm === info.communeNorm; })
+        : [];
+      var pool = sameCommuneEntries.length ? sameCommuneEntries : entriesWithCoord;
+      var nearest = findNearestEntries(ref, pool)[0];
       if (nearest) {
         info.coord = { lat: nearest.coord.lat, lng: nearest.coord.lng };
         info.approx = true;
         info.approxNeighbor = nearest.name;
-        info.source = 'Ấp kế (gần ' + nearest.name + ')';
+        info.approxSameCommune = sameCommuneEntries.length > 0;
+        info.source = sameCommuneEntries.length
+          ? 'Ấp kế cùng xã (gần ' + nearest.name + ')'
+          : 'Ấp kế (gần ' + nearest.name + ')';
       }
     });
   }
@@ -564,16 +620,163 @@
     return result;
   }
 
-  function fillHamletSelect(selectId, hamletOptions, currentValue) {
-    var select = document.getElementById(selectId);
-    if (!select) return;
-    var firstLabel = selectId === 'missionMiddayHamlet' ? '-- Không chọn --' : '-- Tự động --';
-    var html = '<option value="">' + firstLabel + '</option>';
+  var WAYPOINT_REFS = {
+    start: { inputId: 'missionStartHamlet', listId: 'missionStartHamletList', communeId: 'missionStartCommune', keyField: 'startHamlet', labelField: 'startLabel', communeField: 'startCommune' },
+    midday: { inputId: 'missionMiddayHamlet', listId: 'missionMiddayHamletList', communeId: 'missionMiddayCommune', keyField: 'middayHamlet', labelField: 'middayLabel', communeField: 'middayCommune' },
+    end: { inputId: 'missionEndHamlet', listId: 'missionEndHamletList', communeId: 'missionEndCommune', keyField: 'endHamlet', labelField: 'endLabel', communeField: 'endCommune' }
+  };
+
+  function buildWaypointCatalog(knownEntries, hamletOptions, hamletInfos) {
+    var catalog = [];
+    var seen = {};
+    function add(entry) {
+      if (!entry.key || seen[entry.key]) return;
+      seen[entry.key] = true;
+      entry.commune = entry.commune || '';
+      entry.communeNorm = normalizeCommune(entry.commune);
+      entry.label = entry.label || entry.name || entry.key;
+      catalog.push(entry);
+    }
     hamletOptions.forEach(function (h) {
-      html += '<option value="' + escapeHtml(h.key) + '">' + escapeHtml(h.label) + ' (' + h.count + ' khách)</option>';
+      var info = hamletInfos[h.key];
+      add({
+        key: h.key,
+        name: info ? info.name : h.label,
+        label: h.label,
+        commune: info ? info.commune : '',
+        coord: h.coord || null,
+        count: h.count,
+        isCandidate: true
+      });
     });
-    select.innerHTML = html;
-    select.value = hamletOptions.some(function (h) { return h.key === currentValue; }) ? currentValue : '';
+    knownEntries.forEach(function (e) {
+      if (!e.coord) return;
+      var key = 'ap:' + e.norm + '|' + e.communeNorm;
+      var label = e.name + (e.commune ? ' • ' + e.commune : '');
+      add({ key: key, name: e.name, label: label, commune: e.commune || '', coord: e.coord, count: 0, isCandidate: false });
+    });
+    return catalog;
+  }
+
+  function getWaypointCatalogPool(ref, communeNorm) {
+    var catalog = state.waypointCatalog || [];
+    if (!communeNorm) return catalog;
+    var filtered = catalog.filter(function (e) { return e.communeNorm === communeNorm; });
+    return filtered.length ? filtered : catalog;
+  }
+
+  function refreshMissionWaypointControls() {
+    var catalog = state.waypointCatalog || [];
+    var communes = [];
+    var communeSeen = {};
+    catalog.forEach(function (e) {
+      if (!e.communeNorm || communeSeen[e.communeNorm]) return;
+      communeSeen[e.communeNorm] = true;
+      communes.push({ norm: e.communeNorm, label: e.commune });
+    });
+    var startByGps = !!document.getElementById('missionStartByGps')?.checked;
+    state.startByGps = startByGps;
+    Object.keys(WAYPOINT_REFS).forEach(function (type) {
+      var ref = WAYPOINT_REFS[type];
+      var communeSelect = document.getElementById(ref.communeId);
+      if (communeSelect) {
+        var currentCommune = state[ref.communeField] || '';
+        var html = '<option value="">-- Lọc theo xã --</option>';
+        communes.forEach(function (c) {
+          html += '<option value="' + escapeHtml(c.norm) + '">' + escapeHtml(c.label) + '</option>';
+        });
+        communeSelect.innerHTML = html;
+        communeSelect.value = communes.some(function (c) { return c.norm === currentCommune; }) ? currentCommune : '';
+        state[ref.communeField] = communeSelect.value || '';
+      }
+      var pool = getWaypointCatalogPool(ref, state[ref.communeField] || '');
+      var listEl = document.getElementById(ref.listId);
+      if (listEl) {
+        listEl.innerHTML = pool.map(function (e) {
+          return '<option value="' + escapeHtml(e.label) + '"></option>';
+        }).join('');
+      }
+      var inputEl = document.getElementById(ref.inputId);
+      if (inputEl) {
+        var selectedEntry = catalog.find(function (e) { return e.key === state[ref.keyField]; });
+        if (selectedEntry) {
+          state[ref.labelField] = selectedEntry.label;
+          inputEl.value = selectedEntry.label;
+        } else if (!state[ref.labelField]) {
+          inputEl.value = '';
+        }
+      }
+    });
+    var startCommune = document.getElementById('missionStartCommune');
+    var startInput = document.getElementById('missionStartHamlet');
+    if (startCommune) startCommune.disabled = startByGps;
+    if (startInput) {
+      startInput.disabled = startByGps;
+      if (startByGps) startInput.placeholder = 'Đang bắt đầu bằng GPS hiện tại';
+      else startInput.placeholder = 'Gõ tên ấp hoặc chọn...';
+    }
+    var hint = document.getElementById('missionStartHint');
+    if (hint) hint.textContent = startByGps ? 'Đang bắt đầu từ GPS hiện tại (bỏ chọn ô để chọn ấp bắt đầu).' : 'Chọn ấp có sẵn GPS để làm điểm xuất phát.';
+  }
+
+  function resolveWaypointKey(type, text) {
+    var ref = WAYPOINT_REFS[type];
+    if (!ref) return '';
+    var norm = normalizePlace(text);
+    if (!norm) return '';
+    var pool = getWaypointCatalogPool(ref, state[ref.communeField] || '');
+    var exact = pool.find(function (e) {
+      return normalizePlace(e.label) === norm || normalizePlace(e.name) === norm || normalizePlace(e.name) === normalizePlace(String(e.label).split('•')[0]);
+    });
+    if (exact) return exact.key;
+    var partial = pool.filter(function (e) {
+      var n = normalizePlace(e.name);
+      var l = normalizePlace(e.label);
+      return (n && (n.indexOf(norm) !== -1 || norm.indexOf(n) !== -1)) || (l && l.indexOf(norm) !== -1);
+    });
+    if (partial.length) {
+      partial.sort(function (a, b) { return normalizePlace(a.name).length - normalizePlace(b.name).length; });
+      return partial[0].key;
+    }
+    return '';
+  }
+
+  function onMissionCommuneChange(type) {
+    var ref = WAYPOINT_REFS[type];
+    if (!ref) return;
+    var select = document.getElementById(ref.communeId);
+    state[ref.communeField] = select ? (select.value || '') : '';
+    state[ref.keyField] = '';
+    state[ref.labelField] = '';
+    var inputEl = document.getElementById(ref.inputId);
+    if (inputEl) inputEl.value = '';
+    refreshMissionWaypointControls();
+    changeMissionSettings();
+  }
+
+  function onMissionHamletInput(type, value) {
+    var ref = WAYPOINT_REFS[type];
+    if (!ref) return;
+    state[ref.labelField] = String(value || '');
+  }
+
+  function onMissionHamletChange(type, value) {
+    var ref = WAYPOINT_REFS[type];
+    if (!ref) return;
+    var key = resolveWaypointKey(type, value);
+    state[ref.keyField] = key;
+    if (key) {
+      var entry = (state.waypointCatalog || []).find(function (e) { return e.key === key; });
+      state[ref.labelField] = entry ? entry.label : value;
+    } else {
+      state[ref.labelField] = '';
+      var inputEl = document.getElementById(ref.inputId);
+      if (inputEl && String(value || '').trim()) {
+        showToast('Không tìm thấy ấp "' + value + '" trong danh sách.', 'warning');
+        inputEl.value = '';
+      }
+    }
+    changeMissionSettings();
   }
 
   function buildMission() {
@@ -652,22 +855,33 @@
       return { key: key, label: info ? info.label : key, count: grouped[key].length, coord: info ? info.coord : null };
     }).sort(function (a, b) { return b.count - a.count; });
     state.hamletOptions = hamletOptions;
-    fillHamletSelect('missionStartHamlet', hamletOptions, state.startHamlet);
-    fillHamletSelect('missionMiddayHamlet', hamletOptions, state.middayHamlet);
-    fillHamletSelect('missionEndHamlet', hamletOptions, state.endHamlet);
-    state.startHamlet = document.getElementById('missionStartHamlet')?.value || '';
-    state.middayHamlet = document.getElementById('missionMiddayHamlet')?.value || '';
-    state.endHamlet = document.getElementById('missionEndHamlet')?.value || '';
+    state.waypointCatalog = buildWaypointCatalog(knownEntries, hamletOptions, hamletInfos);
+    state.startByGps = !!document.getElementById('missionStartByGps')?.checked;
+    refreshMissionWaypointControls();
 
+    var catalog = state.waypointCatalog || [];
     var coordsByKey = {};
     hamletOptions.forEach(function (h) { coordsByKey[h.key] = h.coord; });
-    var startPoint = state.userLocation || coordsByKey[state.startHamlet] || (hamletOptions[0] ? hamletOptions[0].coord : null);
-    var hamletOrder = orderHamlets(hamletOptions.map(function (h) { return h.key; }), coordsByKey, startPoint, state.startHamlet, state.middayHamlet, state.endHamlet);
+    catalog.forEach(function (e) { if (e.coord && !coordsByKey[e.key]) coordsByKey[e.key] = e.coord; });
+    var routeKeys = hamletOptions.map(function (h) { return h.key; });
+    function ensureRouteKey(k) {
+      if (k && coordsByKey[k] && routeKeys.indexOf(k) === -1) routeKeys.push(k);
+    }
+    var startKey = state.startByGps ? '' : state.startHamlet;
+    var middayKey = state.middayHamlet;
+    var endKey = state.endHamlet;
+    if (startKey) ensureRouteKey(startKey);
+    if (middayKey) ensureRouteKey(middayKey);
+    if (endKey) ensureRouteKey(endKey);
+    var startPoint = state.startByGps && state.userLocation
+      ? state.userLocation
+      : ((startKey && coordsByKey[startKey]) || state.userLocation || (hamletOptions[0] ? hamletOptions[0].coord : null));
+    var hamletOrder = orderHamlets(routeKeys, coordsByKey, startPoint, startKey, middayKey, endKey);
 
     var maxStops = Number(state.maxStops) || 0;
     var stops = [];
     var distanceKm = 0;
-    var prevCoord = state.userLocation;
+    var prevCoord = startPoint;
     var now = new Date();
     if (!state.startTime) {
       state.startTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), 0, 0);
@@ -1124,12 +1338,26 @@
   function changeMissionSettings() {
     state.intervalMinutes = Number(document.getElementById('missionIntervalSelect')?.value || 40) || 40;
     state.maxStops = Number(document.getElementById('missionMaxStops')?.value || 0) || 0;
-    state.startHamlet = document.getElementById('missionStartHamlet')?.value || '';
-    state.middayHamlet = document.getElementById('missionMiddayHamlet')?.value || '';
-    state.endHamlet = document.getElementById('missionEndHamlet')?.value || '';
+    state.startByGps = !!document.getElementById('missionStartByGps')?.checked;
     state.expandedRow = null;
     state.startTime = null;
     buildMission();
+  }
+
+  function replanMissionRoute() {
+    state.startTime = null;
+    state.expandedRow = null;
+    state.pendingResort = false;
+    state.startByGps = !!document.getElementById('missionStartByGps')?.checked;
+    if (state.startByGps) {
+      locateMissionUser(false).then(function () {
+        buildMission();
+        showToast('Đã lập lại tuyến từ vị trí GPS hiện tại.', 'success');
+      });
+    } else {
+      buildMission();
+      showToast('Đã lập lại tuyến.', 'success');
+    }
   }
 
   function changeMissionMonth(value) {
@@ -1168,7 +1396,11 @@
   window.changeMissionSettings = changeMissionSettings;
   window.changeMissionMonth = changeMissionMonth;
   window.reloadMissionData = reloadMissionData;
+  window.replanMissionRoute = replanMissionRoute;
   window.locateMissionUser = locateMissionUser;
+  window.onMissionCommuneChange = onMissionCommuneChange;
+  window.onMissionHamletInput = onMissionHamletInput;
+  window.onMissionHamletChange = onMissionHamletChange;
   window.toggleMissionCustomer = toggleMissionCustomer;
   window.toggleMissionPanel = toggleMissionPanel;
   window.updateMissionCustomerField = updateMissionCustomerField;
