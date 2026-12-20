@@ -621,9 +621,9 @@
   }
 
   var WAYPOINT_REFS = {
-    start: { inputId: 'missionStartHamlet', listId: 'missionStartHamletList', communeId: 'missionStartCommune', keyField: 'startHamlet', labelField: 'startLabel', communeField: 'startCommune' },
-    midday: { inputId: 'missionMiddayHamlet', listId: 'missionMiddayHamletList', communeId: 'missionMiddayCommune', keyField: 'middayHamlet', labelField: 'middayLabel', communeField: 'middayCommune' },
-    end: { inputId: 'missionEndHamlet', listId: 'missionEndHamletList', communeId: 'missionEndCommune', keyField: 'endHamlet', labelField: 'endLabel', communeField: 'endCommune' }
+    start: { inputId: 'missionStartHamlet', listId: 'missionStartHamletList', selectId: 'missionStartHamletSelect', communeId: 'missionStartCommune', keyField: 'startHamlet', labelField: 'startLabel', communeField: 'startCommune' },
+    midday: { inputId: 'missionMiddayHamlet', listId: 'missionMiddayHamletList', selectId: 'missionMiddayHamletSelect', communeId: 'missionMiddayCommune', keyField: 'middayHamlet', labelField: 'middayLabel', communeField: 'middayCommune' },
+    end: { inputId: 'missionEndHamlet', listId: 'missionEndHamletList', selectId: 'missionEndHamletSelect', communeId: 'missionEndCommune', keyField: 'endHamlet', labelField: 'endLabel', communeField: 'endCommune' }
   };
 
   function buildWaypointCatalog(knownEntries, hamletOptions, hamletInfos) {
@@ -661,8 +661,8 @@
   function getWaypointCatalogPool(ref, communeNorm) {
     var catalog = state.waypointCatalog || [];
     if (!communeNorm) return catalog;
-    var filtered = catalog.filter(function (e) { return e.communeNorm === communeNorm; });
-    return filtered.length ? filtered : catalog;
+    // Đã chọn xã thì chỉ lấy ấp thuộc xã đó; không fallback về toàn bộ danh sách.
+    return catalog.filter(function (e) { return e.communeNorm === communeNorm; });
   }
 
   function refreshMissionWaypointControls() {
@@ -696,6 +696,16 @@
           return '<option value="' + escapeHtml(e.label) + '"></option>';
         }).join('');
       }
+      var hamletSelect = document.getElementById(ref.selectId);
+      if (hamletSelect) {
+        var firstLabel = type === 'start' ? '-- Chọn ấp bắt đầu --' : (type === 'midday' ? '-- Chọn ấp giữa trưa --' : '-- Chọn ấp kết thúc --');
+        var selectHtml = '<option value="">' + firstLabel + (state[ref.communeField] && !pool.length ? ' (xã này chưa có ấp)' : '') + '</option>';
+        pool.forEach(function (e) {
+          selectHtml += '<option value="' + escapeHtml(e.key) + '">' + escapeHtml(e.label) + '</option>';
+        });
+        hamletSelect.innerHTML = selectHtml;
+        hamletSelect.value = pool.some(function (e) { return e.key === state[ref.keyField]; }) ? state[ref.keyField] : '';
+      }
       var inputEl = document.getElementById(ref.inputId);
       if (inputEl) {
         var selectedEntry = catalog.find(function (e) { return e.key === state[ref.keyField]; });
@@ -709,7 +719,9 @@
     });
     var startCommune = document.getElementById('missionStartCommune');
     var startInput = document.getElementById('missionStartHamlet');
+    var startHamletSelect = document.getElementById('missionStartHamletSelect');
     if (startCommune) startCommune.disabled = startByGps;
+    if (startHamletSelect) startHamletSelect.disabled = startByGps;
     if (startInput) {
       startInput.disabled = startByGps;
       if (startByGps) startInput.placeholder = 'Đang bắt đầu bằng GPS hiện tại';
@@ -776,6 +788,19 @@
         inputEl.value = '';
       }
     }
+    changeMissionSettings();
+  }
+
+  function onMissionHamletSelectChange(type) {
+    var ref = WAYPOINT_REFS[type];
+    if (!ref) return;
+    var select = document.getElementById(ref.selectId);
+    var key = select ? (select.value || '') : '';
+    state[ref.keyField] = key;
+    var entry = key ? (state.waypointCatalog || []).find(function (e) { return e.key === key; }) : null;
+    state[ref.labelField] = entry ? entry.label : '';
+    var inputEl = document.getElementById(ref.inputId);
+    if (inputEl) inputEl.value = state[ref.labelField];
     changeMissionSettings();
   }
 
@@ -1401,6 +1426,7 @@
   window.onMissionCommuneChange = onMissionCommuneChange;
   window.onMissionHamletInput = onMissionHamletInput;
   window.onMissionHamletChange = onMissionHamletChange;
+  window.onMissionHamletSelectChange = onMissionHamletSelectChange;
   window.toggleMissionCustomer = toggleMissionCustomer;
   window.toggleMissionPanel = toggleMissionPanel;
   window.updateMissionCustomerField = updateMissionCustomerField;

@@ -84,6 +84,7 @@
             <select id="missionStartCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('start')"><option value="">-- Lọc theo xã --</option></select>
             <input id="missionStartHamlet" type="text" class="form-control form-control-sm" list="missionStartHamletList" placeholder="Gõ tên ấp hoặc chọn..." oninput="onMissionHamletInput('start', this.value)" onchange="onMissionHamletChange('start', this.value)" autocomplete="off" />
             <datalist id="missionStartHamletList"></datalist>
+            <select id="missionStartHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('start')"><option value="">-- Chọn ấp bắt đầu --</option></select>
           </div>
           <div class="small text-muted" id="missionStartHint">Chọn ấp có sẵn GPS để làm điểm xuất phát.</div>
         </div>
@@ -92,12 +93,14 @@
           <select id="missionMiddayCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('midday')"><option value="">-- Lọc theo xã --</option></select>
           <input id="missionMiddayHamlet" type="text" class="form-control form-control-sm" list="missionMiddayHamletList" placeholder="Gõ tên ấp (nghỉ trưa)..." oninput="onMissionHamletInput('midday', this.value)" onchange="onMissionHamletChange('midday', this.value)" autocomplete="off" />
           <datalist id="missionMiddayHamletList"></datalist>
+          <select id="missionMiddayHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('midday')"><option value="">-- Chọn ấp giữa trưa --</option></select>
         </div>
         <div class="col-12 col-md-4">
           <label class="form-label-sm">Ấp kết thúc</label>
           <select id="missionEndCommune" class="form-select form-select-sm mb-1" onchange="onMissionCommuneChange('end')"><option value="">-- Lọc theo xã --</option></select>
           <input id="missionEndHamlet" type="text" class="form-control form-control-sm" list="missionEndHamletList" placeholder="Gõ tên ấp (kết thúc)..." oninput="onMissionHamletInput('end', this.value)" onchange="onMissionHamletChange('end', this.value)" autocomplete="off" />
           <datalist id="missionEndHamletList"></datalist>
+          <select id="missionEndHamletSelect" class="form-select form-select-sm mt-1" onchange="onMissionHamletSelectChange('end')"><option value="">-- Chọn ấp kết thúc --</option></select>
         </div>
       </div>
       <div class="small text-secondary mt-2" id="missionSyncNote">Đang tải dữ liệu...</div>
