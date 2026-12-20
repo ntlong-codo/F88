@@ -12,6 +12,7 @@ window.appState = {
   priorityFilterEnabled: false,
   targetFilterEnabled: false,
   monthlyTotals: {},
+  paymentPeriodsData: null,
   deadlineFilter: '',
   apFilterType: 'mixed',
   expandedApGroupKey: null,
@@ -350,7 +351,6 @@ async function triggerManualSync() {
   try {
     await syncSheetAndCacheWithoutUiReload();
     filterData();
-    loadMonthlyTotals();
     showToast('Đồng bộ dữ liệu thành công.', 'success');
   } catch (error) {
     showToast('Đồng bộ thất bại. Dữ liệu cache vẫn đang hoạt động.', 'warning');
@@ -700,7 +700,7 @@ function updateFilterCount() {
 async function initApp() {
   try {
     refreshMonthOptions({ preserveCurrent: true }).catch(() => {});
-    loadMonthlyTotals();
+    loadPaymentPeriods();
 
     const initialSelectedMonth = normalizeMonthKey(window.appState.selectedMonth || '');
     const cachedData = readLatestCachedRowsForSelection();
@@ -1168,6 +1168,9 @@ function filterData() {
   const isRegularFilterActive = !window.appState.gpsFilterEnabled;
   const isGpsFilterActive = window.appState.gpsFilterEnabled && !window.appState.apFilterEnabled;
   const monthRows = getRowsForSelectedMonth();
+  if (window.appState.paymentPeriodsData) {
+    applyPaymentPeriodsToRows(monthRows, window.appState.paymentPeriodsData);
+  }
   const targetStats = window.appState.targetFilterEnabled ? computeTargetStats(monthRows) : null;
   const targetPhase = window.appState.targetFilterEnabled ? getCoveragePhaseInfo(window.appState.selectedMonth || '') : null;
   let hygieneDuplicateKeys = null;
@@ -1490,6 +1493,7 @@ function getCoveragePhaseInfo(monthKey) {
 }
 
 function updateTargetDashboard(rowsOverride) {
+  if (!document.getElementById('targetDashboard')) return;
   const rows = Array.isArray(rowsOverride) ? rowsOverride : getRowsForSelectedMonth();
   const stats = computeTargetStats(rows);
   const daysLeft = getDaysRemainingInMonth(window.appState.selectedMonth || '');
@@ -1617,6 +1621,11 @@ function getCustomerProfileInfo(customer) {
   ]));
   const lastPaymentRaw = getCustomerFieldValue(customer, ['LAST_DATE', 'Ngay_thanh_toan_cuoi', 'Ngày thanh toán cuối']);
   const lastPaymentDate = parseSheetDateValue(lastPaymentRaw);
+  const lyDoKho = String(getCustomerFieldValue(customer, ['Ly_do_kho', 'Lý do khó', 'LyDoKho', 'Loai_kho']) || '').trim();
+  const provinceTamTru = String(getCustomerFieldValue(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']) || '').trim();
+  const provinceHoKhau = String(getCustomerFieldValue(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru']) || '').trim();
+  const provinceShop = String(getCustomerFieldValue(customer, ['PROVINCE_SHOP', 'Tinh_Shop']) || '').trim();
+  const xeStatus = String(getCustomerFieldValue(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']) || '').trim();
   return {
     noteCase,
     bucket: bucketCurrent,
@@ -1624,11 +1633,87 @@ function getCustomerProfileInfo(customer) {
     nguon,
     product,
     cif,
-    province,
+    province: provinceTamTru,
+    provinceTamTru,
+    provinceHoKhau,
+    provinceShop,
+    xeStatus,
     region,
     totalRecovery,
-    lastPaymentDate
+    lastPaymentDate,
+    lyDoKho
   };
+}
+
+function normalizePlaceText(value) {
+  return String(value == null ? '' : value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function getCustomerLocationPriority(customer) {
+  const profile = getCustomerProfileInfo(customer);
+  const pTam = normalizePlaceText(profile.provinceTamTru);
+  const pHo = normalizePlaceText(profile.provinceHoKhau);
+  const pShop = normalizePlaceText(profile.provinceShop);
+  let sameProvince = false;
+  if (pShop && (pTam === pShop || pHo === pShop)) sameProvince = true;
+  if (!sameProvince) {
+    const legacy = getCustomerProvinceLocationStatus(customer);
+    if (legacy && legacy.isInProvince) sameProvince = true;
+  }
+  let sameTamTru = false;
+  const wardTam = normalizePlaceText(customer.WARD_TAM_TRU || customer['WARD_TAM_TRU']);
+  const wardHo = normalizePlaceText(customer.WARD_HO_KHAU || customer['WARD_HO_KHAU']);
+  if (wardTam && wardHo && wardTam === wardHo) sameTamTru = true;
+  else if (pTam && pHo) sameTamTru = pTam === pHo;
+  return { sameProvince, sameTamTru };
+}
+
+function getCustomerInteractionBonus(customer) {
+  const profile = getCustomerProfileInfo(customer);
+  const timNha = String(getCustomerFieldValue(customer, ['Trang_thai_tim_nha']) || '').trim();
+  const hd = String(getCustomerFieldValue(customer, ['Trang_thai_hd']) || '').trim();
+  const doKho = String(getCustomerFieldValue(customer, ['Muc_do_kho']) || '').trim();
+  const hasAbility = ['Có khả năng', 'Hẹn Thanh Toán', 'Nhiều khả năng(Hẹn)'].indexOf(hd) !== -1;
+  const cooperative = ['Dễ làm việc', 'Trung lập'].indexOf(doKho) !== -1;
+  const loc = getCustomerLocationPriority(customer);
+  let bonus = 0;
+  const tags = [];
+  if (loc.sameProvince) {
+    bonus += 6;
+    tags.push({ text: '🏠 Cùng tỉnh với shop', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
+  }
+  if (loc.sameTamTru) {
+    bonus += 4;
+    tags.push({ text: '🏠 Tạm trú = thường trú', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
+  }
+  if (timNha === 'Gặp khách hàng' && hasAbility) {
+    bonus += 8;
+    tags.push({ text: '🤝 Gặp khách + có khả năng', cls: 'bg-primary-subtle text-primary-emphasis border-primary-subtle' });
+  }
+  if (timNha === 'Gặp người thân' && cooperative && hasAbility) {
+    bonus += 6;
+    tags.push({ text: '👪 Gặp người thân + hợp tác + có khả năng', cls: 'bg-primary-subtle text-primary-emphasis border-primary-subtle' });
+  }
+  if (profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà') {
+    bonus += 50;
+    tags.push({ text: '🚗🔥 Đã bán xe + thấy xe ở nhà – ưu tiên cao nhất', cls: 'bg-danger text-white border-danger' });
+  } else if (profile.xeStatus === 'Đã bán xe cho hợp đồng') {
+    bonus += 10;
+    tags.push({ text: '🚗 Đã bán xe cho hợp đồng', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle' });
+  } else if (profile.xeStatus === 'Xe đang ở nhà') {
+    bonus += 4;
+    tags.push({ text: '🚗 Xe đang ở nhà', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
+  } else if (profile.xeStatus === 'Không thấy xe') {
+    bonus -= 2;
+    tags.push({ text: '🚗 Không thấy xe', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle' });
+  }
+  return Object.assign({ bonus, tags, hasAbility, cooperative }, loc);
 }
 
 var MB_SETTLEMENT_SURCHARGE_RATE = 0.05;
@@ -1650,6 +1735,103 @@ function getCustomerSettlementAmount(customer) {
   const debt = getCustomerPrincipalDebt(customer);
   if (debt <= 0) return 0;
   return Math.round(debt * (isMbBankCustomer(customer) ? 1 + MB_SETTLEMENT_SURCHARGE_RATE : 1));
+}
+
+function getCustomerOverdueDays(customer) {
+  const raw = getCustomerFieldValue(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han']);
+  const num = Number(String(raw == null ? '' : raw).replace(/[^\d.-]/g, ''));
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+function getCustomerKpiWeight(customer) {
+  return getCustomerOverdueDays(customer) > 1200 ? 2 : 1;
+}
+
+function getCustomerPaidPeriods(customer) {
+  const raw = getCustomerFieldValue(customer, ['So_ky_da_dong', 'So_ky_thanh_toan', 'paid_periods']);
+  if (raw === '' || raw === undefined) return null;
+  const num = Number(String(raw).replace(/[^\d.-]/g, ''));
+  return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : null;
+}
+
+function getCustomerPaymentInsight(customer) {
+  const debt = getCustomerPrincipalDebt(customer);
+  const profile = getCustomerProfileInfo(customer);
+  const totalRecovery = profile.totalRecovery;
+  const original = debt + totalRecovery;
+  const recoveryRatio = original > 0 ? totalRecovery / original : 0;
+  const paidPeriods = getCustomerPaidPeriods(customer);
+  const isLowPriority = paidPeriods !== null && paidPeriods <= 2;
+  let intentKey = 'unknown';
+  let intentLabel = '';
+  if (debt > 0) {
+    if (isLowPriority && recoveryRatio < 0.2) {
+      intentKey = 'bad_intent';
+      intentLabel = '⚠️ Nghi vay để giựt';
+    } else if (recoveryRatio >= 0.4) {
+      intentKey = 'struggling';
+      intentLabel = '😥 Đang khó khăn';
+    } else if (isLowPriority) {
+      intentKey = 'low_priority';
+      intentLabel = '⬇️ Đóng ≤2 kỳ – ưu tiên thấp';
+    } else if (totalRecovery > 0) {
+      intentKey = 'normal';
+      intentLabel = '⏳ Đang trả bình thường';
+    }
+  } else if (totalRecovery > 0) {
+    intentKey = 'paid_off';
+    intentLabel = '✅ Đã trả xong';
+  }
+  return { debt, totalRecovery, original, recoveryRatio, paidPeriods, isLowPriority, intentKey, intentLabel };
+}
+
+function getCustomerStatusAssessment(customer) {
+  const overdueDays = getCustomerOverdueDays(customer);
+  const profile = getCustomerProfileInfo(customer);
+  const bucket = profile.bucket || '';
+  let timeBand = 'Chưa rõ quá hạn';
+  if (overdueDays > 0) {
+    if (overdueDays <= 120) timeBand = '≤120 ngày';
+    else if (overdueDays <= 150) timeBand = '121–150 ngày';
+    else if (overdueDays <= 365) timeBand = '151–365 ngày';
+    else if (overdueDays <= 1200) timeBand = '366–1200 ngày';
+    else timeBand = '>1200 ngày (x2 KPI)';
+  }
+  const longContract = overdueDays > 1200;
+  let bucketBand = '';
+  if (bucket) {
+    const b = bucket.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (b === 'B5') bucketBand = 'B5 – rủi ro rất cao';
+    else if (b === 'B4') bucketBand = 'B4 – rủi ro cao';
+    else if (b === 'B3') bucketBand = 'B3 – cần theo dõi';
+    else bucketBand = bucket;
+  }
+  return { overdueDays, timeBand, longContract, bucket, bucketBand, kpiWeight: longContract ? 2 : 1 };
+}
+
+function normalizeMatchContractKey(value) {
+  return String(value == null ? '' : value).toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function normalizeMatchNameText(value) {
+  return String(value == null ? '' : value).trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function applyPaymentPeriodsToRows(rows, periodsData) {
+  if (!Array.isArray(rows) || !rows.length || !periodsData) return;
+  const byContract = periodsData.byContract || {};
+  const byCif = periodsData.byCif || {};
+  const byName = periodsData.byName || {};
+  rows.forEach((customer) => {
+    const contract = normalizeMatchContractKey(getCustomerFieldValue(customer, ['so_hd', 'sohd']));
+    const cif = normalizeMatchContractKey(getCustomerFieldValue(customer, ['CIF_CODE', 'CIF', 'Ma_CIF']));
+    const name = normalizeMatchNameText(getCustomerFieldValue(customer, ['Ten_khach_hang']));
+    let count = null;
+    if (contract && byContract[contract] !== undefined) count = byContract[contract];
+    else if (cif && byCif[cif] !== undefined) count = byCif[cif];
+    else if (name && byName[name] !== undefined) count = byName[name];
+    customer.So_ky_da_dong = count === null ? 0 : count;
+  });
 }
 
 function getKpiConfig() {
@@ -1828,6 +2010,19 @@ async function loadMonthlyTotals() {
     }
   } catch (error) {
     console.warn('Không tải được tổng thu theo tháng:', error);
+  }
+}
+
+async function loadPaymentPeriods() {
+  try {
+    const result = await window.F88_API.fetch('paymentPeriods');
+    if (result && result.success !== false && result.byContract) {
+      window.appState.paymentPeriodsData = result;
+      applyPaymentPeriodsToRows(window.appState.allData, result);
+      filterData();
+    }
+  } catch (error) {
+    console.warn('Không tải được số kỳ đã đóng:', error);
   }
 }
 
@@ -2447,7 +2642,8 @@ function exportFilteredCsv() {
     'Check_Ao', 'Check_GPS', 'Check_Time', 'So_lan_check', 'Ngay_qua_han',
     'kehoachngay', 'Ngay_hen', 'So_tien_thanh_toan',
     'Du_no_goc', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE', 'Note_case',
-    'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham', 'PROVINCE_TAM_TRU', 'REGION_TAM_TRU'
+    'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham', 'PROVINCE_TAM_TRU', 'REGION_TAM_TRU', 'Ly_do_kho',
+    'PROVINCE_HO_KHAU', 'Tinh_trang_xe'
   ];
   const lines = [fields.join(',')];
   rows.forEach((row) => {
@@ -2887,10 +3083,12 @@ function getCustomerPriorityScore(customer) {
   const hdScore = getPriorityCategoryValue(hd, {
     'Ăn Giựt': 0,
     'Mất khả năng TT': 1,
+    'Không liên lạc được/Né tránh': 1,
     'Đang kẹt tiền': 2,
     'Có khả năng': 3,
     'Hẹn Thanh Toán': 4,
-    'Nhiều khả năng(Hẹn)': 5
+    'Nhiều khả năng(Hẹn)': 5,
+    'Đã tất toán': 0
   }, 0);
 
   const doKhoScore = getPriorityCategoryValue(doKho, {
@@ -2901,15 +3099,32 @@ function getCustomerPriorityScore(customer) {
     'Dễ làm việc': 4
   }, 0);
 
-  return timNhaScore * 3 + hdScore * 3 + doKhoScore * 2 + (() => {
-    const profile = getCustomerProfileInfo(customer);
-    let bonus = 0;
-    if (profile.noteCase === 'Paid/ptp tháng trước') bonus += 8;
-    if (profile.noteCase === 'Thuyên chuyển') bonus += 2;
-    if (profile.noteCase === 'B3 New') bonus += 4;
-    if (profile.bucket === 'B3') bonus += 4;
-    return bonus;
-  })();
+  let score = hdScore * 4 + timNhaScore * 3 + doKhoScore * 2;
+  const profile = getCustomerProfileInfo(customer);
+  if (profile.noteCase === 'Paid/ptp tháng trước') score += 8;
+  if (profile.noteCase === 'Thuyên chuyển') score += 2;
+  if (profile.noteCase === 'B3 New') score += 4;
+  if (profile.bucket === 'B3') score += 4;
+
+  const insight = getCustomerPaymentInsight(customer);
+  if (insight.isLowPriority) {
+    if (insight.intentKey === 'bad_intent') score -= 25;
+    else if (insight.intentKey === 'low_priority') score -= 15;
+    else score -= 8;
+  } else if (insight.intentKey === 'struggling') {
+    score += 3;
+  }
+
+  const assessment = getCustomerStatusAssessment(customer);
+  if (assessment.overdueDays > 0 && assessment.overdueDays <= 120) score += 2;
+  else if (assessment.overdueDays > 120 && assessment.overdueDays <= 150) score += 1;
+  if (assessment.bucketBand.indexOf('B4') === 0) score -= 3;
+  if (assessment.bucketBand.indexOf('B5') === 0) score -= 6;
+
+  const interaction = getCustomerInteractionBonus(customer);
+  score += interaction.bonus;
+
+  return score;
 }
 
 function hasPriorityClassification(customer) {
@@ -2917,6 +3132,7 @@ function hasPriorityClassification(customer) {
   const hd = String(customer.Trang_thai_hd || customer['Trang_thai_hd'] || '').trim();
   const doKho = String(customer.Muc_do_kho || customer['Muc_do_kho'] || '').trim();
 
+  if (hd === 'Đã tất toán') return false;
   return [timNha, hd, doKho].some((value) => value && value !== 'Chưa tìm' && value !== 'Chưa biết');
 }
 
@@ -3045,6 +3261,25 @@ function buildCustomerCardHtml(customer, index) {
   const checkCollapseId = 'checkCard_' + rowIndex;
   const categoryCollapseId = 'categoryCard_' + rowIndex;
   const paymentCollapseId = 'paymentCard_' + rowIndex;
+  const insight = getCustomerPaymentInsight(customer);
+  const assessment = getCustomerStatusAssessment(customer);
+  const interaction = getCustomerInteractionBonus(customer);
+  const paidPeriodsText = insight.paidPeriods === null ? '—' : insight.paidPeriods + ' kỳ';
+  const recoveryPercent = insight.original > 0 ? (Math.round(insight.recoveryRatio * 1000) / 10) + '%' : '—';
+  let intentBadgeClass = 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle';
+  if (insight.intentKey === 'bad_intent') intentBadgeClass = 'bg-danger text-white border-danger';
+  else if (insight.intentKey === 'struggling') intentBadgeClass = 'bg-warning-subtle text-warning-emphasis border-warning-subtle';
+  else if (insight.intentKey === 'low_priority') intentBadgeClass = 'bg-secondary text-white border-secondary';
+  else if (insight.intentKey === 'paid_off') intentBadgeClass = 'bg-success-subtle text-success-emphasis border-success-subtle';
+  const priorityScoreValue = getCustomerPriorityScore(customer);
+  const priorityClassified = hasPriorityClassification(customer);
+  let priorityBadgeHtml = '';
+  if (priorityClassified) {
+    const priorityTier = priorityScoreValue >= 30
+      ? { label: '🔥 Ưu tiên cao', cls: 'bg-danger text-white' }
+      : (priorityScoreValue >= 15 ? { label: '⚡ Ưu tiên TB', cls: 'bg-warning text-dark' } : { label: '⬇️ Ưu tiên thấp', cls: 'bg-secondary text-white' });
+    priorityBadgeHtml = `<span class="badge ${priorityTier.cls}" title="Điểm ưu tiên: ${priorityScoreValue}">${priorityTier.label} (${priorityScoreValue})</span>`;
+  }
 
   return `
     <div class="customer-card ${rowClass}" data-customer-row="${rowIndex}">
@@ -3054,26 +3289,46 @@ function buildCustomerCardHtml(customer, index) {
             <div class="fw-bold text-primary min-w-0 text-break" style="font-size: 15px; line-height: 1.3;">${escapeHtml(name)}</div>
             <button class="btn btn-sm btn-outline-secondary py-0 px-2 ms-auto flex-shrink-0" type="button" title="Cập nhật ấp cũ / ấp mới" onclick="openCustomerApModal(${rowIndex})">🏡 Ấp</button>
           </div>
-          <div class="d-flex align-items-center gap-2 flex-wrap mt-1">
+          <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
             ${checkedToday ? '<span class="badge bg-success text-white border border-success">✓ hôm nay</span>' : ''}
             <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ${checkCount} lần</span>
             ${overdueRaw > 0 ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle">⏰ ${escapeHtml(ngayQuaHan)}</span>` : '<span class="badge bg-light text-secondary border border-secondary-subtle">⏰ ---</span>'}
-            ${principalDebt > 0 ? `<span class="badge bg-danger text-white border border-danger">💰 Dư nợ: ${escapeHtml(formatMoneyVnd(principalDebt))}</span>` : ''}
-            ${profile.noteCase ? `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">🏷️ ${escapeHtml(profile.noteCase)}</span>` : ''}
-            ${profile.bucket ? `<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">📦 ${escapeHtml(profile.bucket)}</span>` : ''}
-            ${profile.nguon ? `<span class="badge bg-light text-dark border">🔖 ${escapeHtml(profile.nguon)}${isMbBank ? ' • +5% tất toán' : ''}</span>` : ''}
-            ${provinceBadgeHtml || ''}
-            ${tamTruBadgeHtml || ''}
-            ${planBadgeHtml ? `<span class="d-block mt-1">${planBadgeHtml}</span>` : ''}
-            ${appointmentBadgeHtml ? `<span class="d-block mt-1">${appointmentBadgeHtml}</span>` : ''}
+            ${assessment.longContract ? '<span class="badge bg-dark text-white">⚡ HĐ &gt;1200 ngày • x2 KPI</span>' : ''}
+            ${insight.isLowPriority ? '<span class="badge bg-secondary text-white">⬇️ Ưu tiên thấp (≤2 kỳ)</span>' : ''}
+            ${profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà' ? '<span class="badge bg-danger text-white">🚗🔥 Ưu tiên cao nhất: đã bán xe + thấy xe ở nhà</span>' : ''}
+            ${interaction.tags.filter(t => t.text.indexOf('🚗') !== 0 && t.text.indexOf('🏠') !== 0 && t.text.indexOf('🤝') !== 0 && t.text.indexOf('👪') !== 0).map(tag => `<span class="badge border ${tag.cls}">${escapeHtml(tag.text)}</span>`).join('')}
+            ${insight.intentLabel ? `<span class="badge border ${intentBadgeClass}">${escapeHtml(insight.intentLabel)}</span>` : ''}
+            ${priorityBadgeHtml}
           </div>
-          ${categoryBadges.length ? `<div class="customer-badges mt-2">${categoryBadges.map((badge) => `<span class="customer-badge ${badge.className}">${escapeHtml(badge.label)}</span>`).join('')}</div>` : ''}
-          ${noteBadgeHtml}
-          <div class="customer-address mt-2">${escapeHtml(summaryAddress || 'Chưa có địa chỉ')}</div>
-          <div class="d-flex gap-1 mt-2 flex-wrap">
-            ${buildCallButton(customer)}
-            ${buildDirectionsButton(customer)}
-            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="openCustomerHistory(${rowIndex})">🕘 Lịch sử</button>
+          <div class="card-pay-grid">
+            <div class="card-pay-item"><span>💰 Dư nợ gốc</span><b class="text-danger">${principalDebt > 0 ? escapeHtml(formatMoneyVnd(principalDebt)) : '---'}${principalDebt > 0 && isMbBank ? ' (MB +5%)' : ''}</b></div>
+            <div class="card-pay-item"><span>💵 Đã thu kỳ này</span><b class="text-success">${escapeHtml(paidStr)}</b></div>
+            <div class="card-pay-item"><span>💼 Lũy kế thu / Tỷ lệ</span><b>${profile.totalRecovery > 0 ? escapeHtml(formatMoneyVnd(profile.totalRecovery)) : '---'} <span class="text-muted fw-normal">(${escapeHtml(recoveryPercent)})</span></b></div>
+            <div class="card-pay-item"><span>📅 Số kỳ đã đóng</span><b>${escapeHtml(paidPeriodsText)}</b></div>
+            <div class="card-pay-item"><span>🕒 TT gần nhất</span><b>${profile.lastPaymentDate ? escapeHtml(profile.lastPaymentDate.toLocaleDateString('vi-VN')) : '---'}</b></div>
+            <div class="card-pay-item"><span>⏳ Quá hạn / Bucket</span><b>${escapeHtml(assessment.timeBand)}${assessment.bucketBand ? ' • ' + escapeHtml(assessment.bucketBand) : ''}</b></div>
+          </div>
+          <div class="card-profile-section">
+            <div class="d-flex align-items-center gap-1 flex-wrap">
+              ${profile.noteCase ? `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">🏷️ ${escapeHtml(profile.noteCase)}</span>` : ''}
+              ${profile.lyDoKho ? `<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle">🚧 ${escapeHtml(profile.lyDoKho)}</span>` : ''}
+              ${profile.xeStatus ? `<span class="badge ${profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà' ? 'bg-danger text-white' : 'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle'}">🚗 ${escapeHtml(profile.xeStatus)}</span>` : ''}
+              ${interaction.tags.filter(t => t.text.indexOf('🏠') === 0 || t.text.indexOf('🤝') === 0 || t.text.indexOf('👪') === 0).map(tag => `<span class="badge border ${tag.cls}">${escapeHtml(tag.text)}</span>`).join('')}
+              ${profile.bucket ? `<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">📦 ${escapeHtml(profile.bucket)}</span>` : ''}
+              ${profile.nguon ? `<span class="badge bg-light text-dark border">🔖 ${escapeHtml(profile.nguon)}${isMbBank ? ' • +5% tất toán' : ''}</span>` : ''}
+              ${provinceBadgeHtml || ''}
+              ${tamTruBadgeHtml || ''}
+              ${planBadgeHtml || ''}
+              ${appointmentBadgeHtml || ''}
+            </div>
+            ${categoryBadges.length ? `<div class="customer-badges mt-2">${categoryBadges.map((badge) => `<span class="customer-badge ${badge.className}">${escapeHtml(badge.label)}</span>`).join('')}</div>` : ''}
+            ${noteBadgeHtml}
+            <div class="customer-address mt-2">${escapeHtml(summaryAddress || 'Chưa có địa chỉ')}</div>
+            <div class="d-flex gap-1 mt-2 flex-wrap">
+              ${buildCallButton(customer)}
+              ${buildDirectionsButton(customer)}
+              <button class="btn btn-sm btn-outline-secondary" type="button" onclick="openCustomerHistory(${rowIndex})">🕘 Lịch sử</button>
+            </div>
           </div>
         </div>
         <div class="card-action-group">
@@ -3124,38 +3379,64 @@ function buildCustomerCardHtml(customer, index) {
           </div>
           <div class="row g-2">
             <div class="col-12">
-              <label class="small text-muted fw-bold mb-1">Tìm nhà:</label>
+              <label class="small text-muted fw-bold mb-1" title="Mức độ tiếp cận vị trí khách: càng tiếp cận trực tiếp càng ưu tiên cao">Tìm nhà (độ tiếp cận):</label>
               <select class="form-select form-select-sm" onchange="updateFieldAndNotify(${rowIndex}, 'Trang_thai_tim_nha', this.value)">
-                <option value="Chưa tìm" ${customer.Trang_thai_tim_nha === 'Chưa tìm' ? 'selected' : ''}>⚪ Chưa tìm</option>
+                <option value="Chưa tìm" ${!customer.Trang_thai_tim_nha || customer.Trang_thai_tim_nha === 'Chưa tìm' ? 'selected' : ''}>⚪ Chưa tìm</option>
                 <option value="Đã tới Ấp" ${customer.Trang_thai_tim_nha === 'Đã tới Ấp' ? 'selected' : ''}>🟢 Đã tới Ấp</option>
                 <option value="Bỏ địa phương" ${customer.Trang_thai_tim_nha === 'Bỏ địa phương' ? 'selected' : ''}>🟡 Bỏ địa phương</option>
                 <option value="Có người biết" ${customer.Trang_thai_tim_nha === 'Có người biết' ? 'selected' : ''}>🔵 Có người biết</option>
                 <option value="Gặp người thân" ${customer.Trang_thai_tim_nha === 'Gặp người thân' ? 'selected' : ''}>🟣 Gặp người thân</option>
                 <option value="Gặp khách hàng" ${customer.Trang_thai_tim_nha === 'Gặp khách hàng' ? 'selected' : ''}>🟠 Gặp khách hàng</option>
               </select>
+              <div class="form-text small">Gặp khách hàng &gt; Gặp người thân &gt; Có người biết &gt; Đã tới Ấp &gt; Bỏ địa phương &gt; Chưa tìm.</div>
             </div>
             <div class="col-12">
-              <label class="small text-muted fw-bold mb-1">Khả năng thanh toán:</label>
+              <label class="small text-muted fw-bold mb-1" title="Khả năng/quyết tâm thanh toán: càng sẵn sàng trả càng ưu tiên cao">Khả năng thanh toán:</label>
               <select class="form-select form-select-sm" onchange="updateFieldAndNotify(${rowIndex}, 'Trang_thai_hd', this.value)">
-                <option value="Chưa biết" ${customer.Trang_thai_hd === 'Chưa biết' ? 'selected' : ''}>⚪ Chưa biết</option>
+                <option value="Chưa biết" ${!customer.Trang_thai_hd || customer.Trang_thai_hd === 'Chưa biết' ? 'selected' : ''}>⚪ Chưa biết</option>
                 <option value="Ăn Giựt" ${customer.Trang_thai_hd === 'Ăn Giựt' ? 'selected' : ''}>⛔ Ăn Giựt</option>
                 <option value="Mất khả năng TT" ${customer.Trang_thai_hd === 'Mất khả năng TT' ? 'selected' : ''}>🔴 Mất khả năng TT</option>
+                <option value="Không liên lạc được/Né tránh" ${customer.Trang_thai_hd === 'Không liên lạc được/Né tránh' ? 'selected' : ''}>📵 Không liên lạc được/Né tránh</option>
                 <option value="Đang kẹt tiền" ${customer.Trang_thai_hd === 'Đang kẹt tiền' ? 'selected' : ''}>🟠 Đang kẹt tiền</option>
                 <option value="Có khả năng" ${customer.Trang_thai_hd === 'Có khả năng' ? 'selected' : ''}>🟢 Có khả năng</option>
-                <option value="Hẹn Thanh Toán" ${customer.Trang_thai_hd === 'Hẹn Thanh Toán' ? 'selected' : ''}>🔵 Hẹn Thanh Toán</option>
-                <option value="Nhiều khả năng(Hẹn)" ${customer.Trang_thai_hd === 'Nhiều khả năng(Hẹn)' ? 'selected' : ''}>🟣 Nhiều khả năng(Hẹn)</option>
+                <option value="Hẹn Thanh Toán" ${customer.Trang_thai_hd === 'Hẹn Thanh Toán' ? 'selected' : ''}>🔵 Hẹn Thanh Toán (đã chốt ngày)</option>
+                <option value="Nhiều khả năng(Hẹn)" ${customer.Trang_thai_hd === 'Nhiều khả năng(Hẹn)' ? 'selected' : ''}>🟣 Nhiều khả năng (hẹn chưa chốt ngày)</option>
                 <option value="Đã tất toán" ${customer.Trang_thai_hd === 'Đã tất toán' ? 'selected' : ''}>✅ Đã tất toán</option>
               </select>
+              <div class="form-text small">Hẹn Thanh Toán = đã chốt ngày; Nhiều khả năng(Hẹn) = có hứa nhưng chưa chốt ngày; Né tránh = không bắt máy/trốn tránh.</div>
             </div>
             <div class="col-12">
-              <label class="small text-muted fw-bold mb-1">Độ khó:</label>
+              <label class="small text-muted fw-bold mb-1" title="Thái độ/độ khó làm việc: càng dễ làm việc càng ưu tiên cao">Mức độ khó:</label>
               <select class="form-select form-select-sm" onchange="updateFieldAndNotify(${rowIndex}, 'Muc_do_kho', this.value)">
-                <option value="Chưa biết" ${customer.Muc_do_kho === 'Chưa biết' ? 'selected' : ''}>⚪ Chưa biết</option>
+                <option value="Chưa biết" ${!customer.Muc_do_kho || customer.Muc_do_kho === 'Chưa biết' ? 'selected' : ''}>⚪ Chưa biết</option>
                 <option value="Dễ làm việc" ${customer.Muc_do_kho === 'Dễ làm việc' ? 'selected' : ''}>🟢 Dễ làm việc</option>
                 <option value="Trung lập" ${customer.Muc_do_kho === 'Trung lập' ? 'selected' : ''}>🟡 Trung lập</option>
                 <option value="Khó Tính" ${customer.Muc_do_kho === 'Khó Tính' ? 'selected' : ''}>🟠 Khó Tính</option>
                 <option value="Không hợp tác" ${customer.Muc_do_kho === 'Không hợp tác' ? 'selected' : ''}>🔴 Không hợp tác</option>
                 <option value="Bạo lực" ${customer.Muc_do_kho === 'Bạo lực' ? 'selected' : ''}>⛔ Bạo lực</option>
+              </select>
+              <div class="form-text small">Dễ làm việc &gt; Trung lập &gt; Khó Tính &gt; Không hợp tác &gt; Bạo lực.</div>
+            </div>
+            <div class="col-12">
+              <label class="small text-muted fw-bold mb-1">Lý do khó (nếu có):</label>
+              <select class="form-select form-select-sm" onchange="updateFieldAndNotify(${rowIndex}, 'Ly_do_kho', this.value)">
+                <option value="" ${!profile.lyDoKho ? 'selected' : ''}>— Chưa có —</option>
+                <option value="Không có nhà / Địa chỉ sai" ${profile.lyDoKho === 'Không có nhà / Địa chỉ sai' ? 'selected' : ''}>🏚️ Không có nhà / Địa chỉ sai</option>
+                <option value="Né tránh / Không liên lạc được" ${profile.lyDoKho === 'Né tránh / Không liên lạc được' ? 'selected' : ''}>📵 Né tránh / Không liên lạc được</option>
+                <option value="Tranh chấp / Pháp lý" ${profile.lyDoKho === 'Tranh chấp / Pháp lý' ? 'selected' : ''}>⚖️ Tranh chấp / Pháp lý</option>
+                <option value="Không có khả năng tài chính" ${profile.lyDoKho === 'Không có khả năng tài chính' ? 'selected' : ''}>💸 Không có khả năng tài chính</option>
+                <option value="Thái độ chống đối" ${profile.lyDoKho === 'Thái độ chống đối' ? 'selected' : ''}>😠 Thái độ chống đối</option>
+                <option value="Khác" ${profile.lyDoKho === 'Khác' ? 'selected' : ''}>Khác</option>
+              </select>
+            </div>
+            <div class="col-12">
+              <label class="small text-muted fw-bold mb-1" title="Tình trạng xe theo hợp đồng: đã bán xe nhưng xác nhận thấy xe ở nhà sẽ ưu tiên cao nhất">Tình trạng xe:</label>
+              <select class="form-select form-select-sm" onchange="updateFieldAndNotify(${rowIndex}, 'Tinh_trang_xe', this.value)">
+                <option value="" ${!profile.xeStatus ? 'selected' : ''}>— Chưa kiểm tra —</option>
+                <option value="Xe đang ở nhà" ${profile.xeStatus === 'Xe đang ở nhà' ? 'selected' : ''}>🏠 Xe đang ở nhà</option>
+                <option value="Đã bán xe cho hợp đồng" ${profile.xeStatus === 'Đã bán xe cho hợp đồng' ? 'selected' : ''}>🚗 Đã bán xe cho hợp đồng</option>
+                <option value="Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà" ${profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà' ? 'selected' : ''}>🚗🔥 Đã bán xe + xác nhận thấy xe ở nhà (ưu tiên cao nhất)</option>
+                <option value="Không thấy xe" ${profile.xeStatus === 'Không thấy xe' ? 'selected' : ''}>❓ Không thấy xe</option>
               </select>
             </div>
           </div>

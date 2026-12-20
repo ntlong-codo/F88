@@ -88,7 +88,10 @@ var REUSABLE_HEADERS = [
   'Nguon',
   'san_pham',
   'PROVINCE_TAM_TRU',
-  'REGION_TAM_TRU'
+  'REGION_TAM_TRU',
+  'Ly_do_kho',
+  'PROVINCE_HO_KHAU',
+  'Tinh_trang_xe'
 ];
 
 // Tên cột tương đương khi đọc từ tab tháng hoặc tab data (có tháng thiếu cột).
@@ -104,7 +107,10 @@ var REUSABLE_FIELD_ALIASES = {
   'Nguon': ['Nguon', 'Nguồn'],
   'san_pham': ['san_pham', 'Sản phẩm'],
   'PROVINCE_TAM_TRU': ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru'],
-  'REGION_TAM_TRU': ['REGION_TAM_TRU', 'Vung_Tam_Tru']
+  'REGION_TAM_TRU': ['REGION_TAM_TRU', 'Vung_Tam_Tru'],
+  'Ly_do_kho': ['Ly_do_kho', 'Lý do khó', 'LyDoKho', 'Loai_kho'],
+  'PROVINCE_HO_KHAU': ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru'],
+  'Tinh_trang_xe': ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']
 };
 
 // Cột trùng trường dùng lại: chỉ giữ ở tab data, xoá khỏi tab tháng.
@@ -1274,15 +1280,66 @@ function doGet(e) {
           totals[sheetName] = 0;
           return;
         }
+        var dueIdx = mHeaders.indexOf('ngay_qua_han');
+        var dueAdjustIdx = mHeaders.indexOf('ngay_qua_han_adjust');
+        if (dueIdx === -1 && dueAdjustIdx !== -1) dueIdx = dueAdjustIdx;
         var sum = 0;
         for (var mr = 1; mr < mValues.length; mr++) {
           var raw = mValues[mr][payIdx];
           var num = Number(String(raw == null ? '' : raw).replace(/[^\d.-]/g, ''));
-          if (isFinite(num) && num > 0) sum += num;
+          if (!isFinite(num) || num <= 0) continue;
+          var dueRaw = dueIdx !== -1 ? mValues[mr][dueIdx] : '';
+          var dueStr = String(dueRaw == null ? '' : dueRaw).replace(/[^\d.-]/g, '');
+          if (!dueStr && dueAdjustIdx !== -1) {
+            dueStr = String(mValues[mr][dueAdjustIdx] == null ? '' : mValues[mr][dueAdjustIdx]).replace(/[^\d.-]/g, '');
+          }
+          var dueDays = Number(dueStr) || 0;
+          var weight = dueDays > 1200 ? 2 : 1;
+          sum += num * weight;
         }
         totals[sheetName] = sum;
       });
       return responseJson({ success: true, totals: totals });
+    }
+
+    if (action === 'paymentPeriods') {
+      var periodMonths = getMonthSheetNamesAscending(ss);
+      var byContract = {};
+      var byCif = {};
+      var byName = {};
+      periodMonths.forEach(function (sheetName) {
+        var pSheet = ss.getSheetByName(sheetName);
+        if (!pSheet) return;
+        var pValues = pSheet.getDataRange().getValues();
+        if (!pValues || pValues.length <= 1) return;
+        var pHeaders = pValues[0].map(function (h) { return normalizeText(h); });
+        var pLower = {};
+        var pNorm = {};
+        pHeaders.forEach(function (h, idx) {
+          var low = h.toLowerCase();
+          if (pLower[low] === undefined) pLower[low] = idx;
+          var norm = normalizeFieldKey(h);
+          if (norm && pNorm[norm] === undefined) pNorm[norm] = idx;
+        });
+        var payCol = pLower['so_tien_thanh_toan'];
+        if (payCol === undefined) return;
+        var hdCol = pLower['so_hd'];
+        var cifColP = pLower['cif_code'];
+        if (cifColP === undefined) cifColP = pNorm['cifcode'];
+        var nameColP = pLower['ten_khach_hang'];
+        for (var pr = 1; pr < pValues.length; pr++) {
+          var pRow = pValues[pr];
+          var pAmount = Number(String(pRow[payCol] == null ? '' : pRow[payCol]).replace(/[^\d.-]/g, ''));
+          if (!isFinite(pAmount) || pAmount <= 0) continue;
+          var cKey = hdCol !== undefined ? normalizeContractKey(pRow[hdCol]) : '';
+          if (cKey) byContract[cKey] = (byContract[cKey] || 0) + 1;
+          var cfKey = cifColP !== undefined ? normalizeContractKey(pRow[cifColP]) : '';
+          if (cfKey) byCif[cfKey] = (byCif[cfKey] || 0) + 1;
+          var nKey = nameColP !== undefined ? normalizeCustomerName(pRow[nameColP]) : '';
+          if (nKey) byName[nKey] = (byName[nKey] || 0) + 1;
+        }
+      });
+      return responseJson({ success: true, byContract: byContract, byCif: byCif, byName: byName });
     }
 
     if (action === 'getData') {

@@ -1,5 +1,5 @@
 (function () {
-  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbwv31vsCahEXY4pgH-oxiwq0VhhHQ6zEjwW2sHHadM20Rm-GJsmDbLtFDoJYLRu1b4a/exec';
+  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbwmiMHegkaPOpgch78gPSjYefk0l6Du3urk0BD_mSDSWZa1vrokr0o3u6W_BwY9lSk6/exec';
 
   function ensureAuthed() {
     if (window.F88Auth && !window.F88Auth.isAuthed()) {
@@ -21,7 +21,7 @@
     'GPS_Chinh', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5', 'Gps_Uu_Tien',
     'Du_no_goc', 'Ngay_qua_han', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE',
     'Note_case', 'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham',
-    'PROVINCE_TAM_TRU', 'REGION_TAM_TRU'
+    'PROVINCE_TAM_TRU', 'REGION_TAM_TRU', 'Ly_do_kho', 'PROVINCE_HO_KHAU', 'Tinh_trang_xe'
   ];
   var REUSABLE_FALLBACK_FIELDS = [
     'Ten_khach_hang', 'sdt', 'Trang_thai_hd', 'Trang_thai_tim_nha', 'Muc_do_kho', 'Ghi_chu', 'Nguoi_lien_he',
@@ -30,7 +30,7 @@
     'WARD_HO_KHAU_AP_NEW', 'WARD_HO_KHAU_AP_OLD', 'GPS_AP_NEW', 'GPS_AP_OLD', 'Gps_Uu_Tien', 'dalienhe_phone',
     'Du_no_goc', 'Ngay_qua_han', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE',
     'Note_case', 'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham',
-    'PROVINCE_TAM_TRU', 'REGION_TAM_TRU'
+    'PROVINCE_TAM_TRU', 'REGION_TAM_TRU', 'Ly_do_kho', 'PROVINCE_HO_KHAU', 'Tinh_trang_xe'
   ];
   var FALLBACK_FIELD_ALIASES = {
     dunogoc: ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc', 'Du no goc'],
@@ -44,7 +44,11 @@
     nguon: ['Nguon', 'Nguồn'],
     sanpham: ['san_pham', 'Sản phẩm'],
     provincetamtru: ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru'],
-    regiontamtru: ['REGION_TAM_TRU', 'Vung_Tam_Tru']
+    regiontamtru: ['REGION_TAM_TRU', 'Vung_Tam_Tru'],
+    lydokho: ['Ly_do_kho', 'Lý do khó', 'LyDoKho', 'Loai_kho'],
+    note_case: ['Note_case', 'Note case', 'Ghi_chu_case'],
+    provincehokhau: ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru'],
+    tinhtrangxe: ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']
   };
   var DATA_TAB_CACHE_KEY = 'f88_data_tab_cache_v1';
   var DATA_TAB_TTL_MS = 15 * 60 * 1000;
@@ -157,7 +161,7 @@
 
   function applyDebtFieldAliases(row) {
     if (!row) return;
-    ['Du_no_goc', 'Ngay_qua_han', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE', 'Note_case', 'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham', 'PROVINCE_TAM_TRU', 'REGION_TAM_TRU'].forEach(function (field) {
+    ['Du_no_goc', 'Ngay_qua_han', 'CIF_CODE', 'TOTAL_RECOVERY', 'LAST_DATE', 'Note_case', 'Bucket_goc', 'Bucket_hien_tai', 'Nguon', 'san_pham', 'PROVINCE_TAM_TRU', 'REGION_TAM_TRU', 'Ly_do_kho', 'PROVINCE_HO_KHAU', 'Tinh_trang_xe'].forEach(function (field) {
       var value = pickFieldWithAliases(row, field);
       if (!isBlankValue(value) && isBlankValue(pickField(row, field))) row[field] = value;
     });

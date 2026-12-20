@@ -38,21 +38,43 @@
     }
 
     .map-toolbar {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(220px, auto);
+      display: flex;
+      flex-wrap: wrap;
       gap: 8px;
       align-items: stretch;
     }
 
     .map-toolbar-group {
-      display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
       gap: 6px;
+      padding: 5px 8px;
+      border: 1px solid #e2e8f0;
+      border-radius: 10px;
+      background: #f8f9fa;
+      flex: 1 1 320px;
+    }
+
+    .map-toolbar-label {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #6c757d;
+      margin-right: 2px;
     }
 
     .map-toolbar-group .btn {
-      width: 100%;
-      min-height: 38px;
+      width: auto;
+      min-height: 36px;
+    }
+
+    .map-priority-mode-select {
+      min-width: 190px;
+      width: auto;
+      font-size: 12px;
+      font-weight: 700;
     }
 
     .map-toolbar-stats {
@@ -480,6 +502,7 @@
 
       <div class="map-toolbar mt-2">
         <div class="map-toolbar-group">
+          <span class="map-toolbar-label">🔍 Lọc</span>
           <button id="mapDailyPlanActionBtn" class="btn btn-outline-warning btn-sm fw-bold" type="button" onclick="toggleMapDailyPlanFilter()" title="Lọc kế hoạch ngày hôm nay">
             <span class="map-action-label">📅 Kế hoạch ngày</span>
             <span class="d-inline d-sm-none">📅</span>
@@ -496,12 +519,18 @@
             <span class="map-action-label">⚙️ Bộ lọc</span>
             <span class="d-inline d-sm-none">⚙️</span>
           </button>
+          <select id="mapPriorityMode" class="form-select form-select-sm map-priority-mode-select" onchange="onMapPriorityModeChange()" title="Chế độ hiển thị khi bật Ưu tiên">
+            <option value="nearest20" selected>📍 Ưu tiên: 20 khách gần nhất</option>
+            <option value="all">⭐ Tất cả khách ưu tiên</option>
+            <option value="ranked">🏆 Theo độ ưu tiên (có số thứ tự)</option>
+          </select>
+        </div>
+        <div class="map-toolbar-group">
+          <span class="map-toolbar-label">🧰 Công cụ</span>
           <button class="btn btn-outline-primary btn-sm fw-bold" type="button" onclick="locateMyPosition()" title="Định vị lại">
             <span class="map-action-label">📍 Định vị lại</span>
             <span class="d-inline d-sm-none">📍</span>
           </button>
-        </div>
-        <div class="map-toolbar-group">
           <button class="btn btn-success btn-sm fw-bold" type="button" onclick="reloadMapData()" title="Reload dữ liệu nền">
             <span class="map-action-label">⟳ Reload</span>
             <span class="d-inline d-sm-none">⟳</span>

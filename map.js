@@ -10,7 +10,8 @@ window.mapState = {
   sidebarVisible: true,
   focusedCustomerRow: null,
   mapVisibleCount: 20,
-  priorityRanks: {}
+  priorityRanks: {},
+  paymentPeriodsData: null
 };
 
 function toggleMapSidebar(forceVisible) {
@@ -553,6 +554,7 @@ window.addEventListener('DOMContentLoaded', function () {
     loadMapDataAndRender({ background: false, monthOverride: cachedDefaultMonth || '' });
     scheduleMapBackgroundRefresh();
     locateMyPosition();
+    loadMapPaymentPeriods();
   });
 });
 
@@ -1417,6 +1419,53 @@ function getMapPriorityCategoryValue(rawValue, mapping, fallback = 0) {
   return mapping[String(rawValue).trim()] ?? fallback;
 }
 
+function normalizeMapPlaceText(value) {
+  return String(value == null ? '' : value)
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function getMapLocationPriority(customer) {
+  const pTam = normalizeMapPlaceText(getObjectValueByAnyKey(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']));
+  const pHo = normalizeMapPlaceText(getObjectValueByAnyKey(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau']));
+  const pShop = normalizeMapPlaceText(getObjectValueByAnyKey(customer, ['PROVINCE_SHOP', 'Tinh_Shop']));
+  let sameProvince = !!(pShop && (pTam === pShop || pHo === pShop));
+  if (!sameProvince) {
+    const legacy = getCustomerProvinceLocationStatus(customer);
+    if (legacy && legacy.isInProvince) sameProvince = true;
+  }
+  const wardTam = normalizeMapPlaceText(getObjectValueByAnyKey(customer, ['WARD_TAM_TRU']));
+  const wardHo = normalizeMapPlaceText(getObjectValueByAnyKey(customer, ['WARD_HO_KHAU']));
+  let sameTamTru = false;
+  if (wardTam && wardHo && wardTam === wardHo) sameTamTru = true;
+  else if (pTam && pHo) sameTamTru = pTam === pHo;
+  return { sameProvince, sameTamTru };
+}
+
+function getMapInteractionBonus(customer) {
+  const timNha = String(getObjectValueByAnyKey(customer, ['Trang_thai_tim_nha', 'trang_thai_tim_nha']) || '').trim();
+  const hd = String(getObjectValueByAnyKey(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
+  const doKho = String(getObjectValueByAnyKey(customer, ['Muc_do_kho', 'muc_do_kho']) || '').trim();
+  const xeStatus = String(getObjectValueByAnyKey(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe']) || '').trim();
+  const hasAbility = ['Có khả năng', 'Hẹn Thanh Toán', 'Nhiều khả năng(Hẹn)'].indexOf(hd) !== -1;
+  const cooperative = ['Dễ làm việc', 'Trung lập'].indexOf(doKho) !== -1;
+  const loc = getMapLocationPriority(customer);
+  let bonus = 0;
+  if (loc.sameProvince) bonus += 6;
+  if (loc.sameTamTru) bonus += 4;
+  if (timNha === 'Gặp khách hàng' && hasAbility) bonus += 8;
+  if (timNha === 'Gặp người thân' && cooperative && hasAbility) bonus += 6;
+  if (xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà') bonus += 50;
+  else if (xeStatus === 'Đã bán xe cho hợp đồng') bonus += 10;
+  else if (xeStatus === 'Xe đang ở nhà') bonus += 4;
+  else if (xeStatus === 'Không thấy xe') bonus -= 2;
+  return bonus;
+}
+
 function getMapCustomerPriorityScore(customer) {
   const timNha = String(getObjectValueByAnyKey(customer, ['Trang_thai_tim_nha', 'trang_thai_tim_nha']) || '').trim();
   const hd = String(getObjectValueByAnyKey(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
@@ -1434,6 +1483,7 @@ function getMapCustomerPriorityScore(customer) {
   const hdScore = getMapPriorityCategoryValue(hd, {
     'Ăn Giựt': 0,
     'Mất khả năng TT': 1,
+    'Không liên lạc được/Né tránh': 1,
     'Đang kẹt tiền': 2,
     'Có khả năng': 3,
     'Hẹn Thanh Toán': 4,
@@ -1448,7 +1498,70 @@ function getMapCustomerPriorityScore(customer) {
     'Dễ làm việc': 4
   }, 0);
 
-  return timNhaScore * 3 + hdScore * 3 + doKhoScore * 2;
+  return hdScore * 4 + timNhaScore * 3 + doKhoScore * 2 + getMapInteractionBonus(customer) + getMapPriorityExtraScore(customer);
+}
+
+function getMapPriorityExtraScore(customer) {
+  let score = 0;
+  const noteCase = String(getObjectValueByAnyKey(customer, ['Note_case', 'Note case']) || '').trim();
+  if (noteCase === 'Paid/ptp tháng trước') score += 8;
+  else if (noteCase === 'B3 New') score += 4;
+  else if (noteCase === 'Thuyên chuyển') score += 2;
+  const bucket = String(getObjectValueByAnyKey(customer, ['Bucket_hien_tai', 'Bucket_phan_bo (2)', 'Bucket_goc', 'Bucket_phan_bo', 'Bucket']) || '').trim().toUpperCase();
+  if (bucket === 'B3') score += 4;
+  else if (bucket === 'B4') score -= 3;
+  else if (bucket === 'B5') score -= 6;
+  const dueDays = Number(String(getObjectValueByAnyKey(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust']) || '').replace(/[^\d.-]/g, '')) || 0;
+  if (dueDays > 0 && dueDays <= 120) score += 2;
+  else if (dueDays > 120 && dueDays <= 150) score += 1;
+  const debt = Number(String(getObjectValueByAnyKey(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no']) || '').replace(/[^\d.-]/g, '')) || 0;
+  const rec = Number(String(getObjectValueByAnyKey(customer, ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)']) || '').replace(/[^\d.-]/g, '')) || 0;
+  const ratio = (debt + rec) > 0 ? rec / (debt + rec) : 0;
+  const ppRaw = getObjectValueByAnyKey(customer, ['So_ky_da_dong']);
+  const paidPeriods = ppRaw === '' ? null : (Number(ppRaw) || 0);
+  const low = paidPeriods !== null && paidPeriods <= 2;
+  if (low) {
+    if (ratio < 0.2) score -= 25;
+    else if (ratio >= 0.4) score -= 8;
+    else score -= 15;
+  } else if (debt > 0 && ratio >= 0.4) {
+    score += 3;
+  }
+  return score;
+}
+
+function normalizeMapMatchText(value) {
+  return String(value == null ? '' : value).trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function applyMapPaymentPeriods() {
+  const data = window.mapState.paymentPeriodsData;
+  const rows = window.mapState.allData;
+  if (!data || !Array.isArray(rows)) return;
+  const byContract = data.byContract || {};
+  const byCif = data.byCif || {};
+  const byName = data.byName || {};
+  rows.forEach((customer) => {
+    const contract = String(getObjectValueByAnyKey(customer, ['so_hd', 'sohd']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const cif = String(getObjectValueByAnyKey(customer, ['CIF_CODE', 'CIF', 'Ma_CIF']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const name = normalizeMapMatchText(getObjectValueByAnyKey(customer, ['Ten_khach_hang']));
+    let count = null;
+    if (contract && byContract[contract] !== undefined) count = byContract[contract];
+    else if (cif && byCif[cif] !== undefined) count = byCif[cif];
+    else if (name && byName[name] !== undefined) count = byName[name];
+    customer.So_ky_da_dong = count === null ? 0 : count;
+  });
+}
+
+function loadMapPaymentPeriods() {
+  if (!window.F88_API || typeof window.F88_API.fetch !== 'function') return;
+  window.F88_API.fetch('paymentPeriods').then((result) => {
+    if (result && result.success !== false && result.byContract) {
+      window.mapState.paymentPeriodsData = result;
+      applyMapPaymentPeriods();
+      filterAndRenderMap();
+    }
+  }).catch((error) => console.warn('Không tải được số kỳ đã đóng cho map:', error));
 }
 
 function hasMapPriorityClassification(customer) {
@@ -1456,6 +1569,7 @@ function hasMapPriorityClassification(customer) {
   const hd = String(getObjectValueByAnyKey(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
   const doKho = String(getObjectValueByAnyKey(customer, ['Muc_do_kho', 'muc_do_kho']) || '').trim();
 
+  if (hd === 'Đã tất toán') return false;
   return [timNha, hd, doKho].some((value) => value && value !== 'Chưa tìm' && value !== 'Chưa biết');
 }
 
@@ -1493,6 +1607,9 @@ function toggleMapPriorityFilter(forceState) {
     const checkState = document.getElementById('mapCheckState');
     if (checkState && checkState.value === 'chua_check') {
       checkState.value = 'tat_ca';
+    }
+    if (!window.mapState.myLocation) {
+      locateMyPosition();
     }
   }
   window.mapState.mapVisibleCount = 20;
@@ -1607,6 +1724,7 @@ function scheduleFilterAndRenderMap() {
 
 function filterAndRenderMap() {
   if (!window.mapState.map || !window.mapState.markersLayer) return;
+  if (window.mapState.paymentPeriodsData) applyMapPaymentPeriods();
 
   const checkState = document.getElementById('mapCheckState')?.value || 'chua_check';
   const gpsType = document.getElementById('mapGpsType')?.value || 'all';
@@ -1690,31 +1808,50 @@ function filterAndRenderMap() {
   });
 
   let sortedFiltered = sortCustomersByDistance(filtered);
-  if (priorityOnly) {
-    sortedFiltered = [...sortedFiltered].sort((a, b) => getMapCustomerPriorityScore(b) - getMapCustomerPriorityScore(a));
-  }
   if (targetOnly) {
     sortedFiltered = sortCustomersByDistance(sortedFiltered);
   }
-  window.mapState.filteredData = sortedFiltered;
   window.mapState.priorityRanks = {};
+  let displayFiltered = sortedFiltered;
   if (priorityOnly) {
-    sortedFiltered.forEach((customer, index) => {
-      const rowIndex = customer.rowIndex || customer['rowIndex'];
-      if (rowIndex !== undefined && rowIndex !== null) {
-        window.mapState.priorityRanks[String(rowIndex)] = index + 1;
-      }
-    });
+    const priorityMode = document.getElementById('mapPriorityMode')?.value || 'nearest20';
+    if (priorityMode === 'ranked') {
+      displayFiltered = [...sortedFiltered].sort((a, b) => getMapCustomerPriorityScore(b) - getMapCustomerPriorityScore(a));
+      displayFiltered.forEach((customer, index) => {
+        const rowIndex = customer.rowIndex || customer['rowIndex'];
+        if (rowIndex !== undefined && rowIndex !== null) {
+          window.mapState.priorityRanks[String(rowIndex)] = index + 1;
+        }
+      });
+    } else if (priorityMode === 'nearest20') {
+      displayFiltered = sortedFiltered.slice(0, 20);
+    }
   }
-  const visibleCount = Math.max(20, Number(window.mapState.mapVisibleCount || 20));
-  const visibleData = window.mapState.filteredData.slice(0, Math.min(visibleCount, window.mapState.filteredData.length));
+  window.mapState.filteredData = displayFiltered;
+  let visibleData;
+  if (priorityOnly) {
+    visibleData = displayFiltered;
+  } else {
+    const visibleCount = Math.max(20, Number(window.mapState.mapVisibleCount || 20));
+    visibleData = displayFiltered.slice(0, Math.min(visibleCount, displayFiltered.length));
+  }
   window.mapState.mapVisibleCount = visibleData.length;
 
   renderMapList(visibleData);
-  renderMapLoadMoreControl(window.mapState.filteredData.length);
+  renderMapLoadMoreControl(displayFiltered.length);
 
   renderMapMarkers(window.mapState.filteredData, { fromPage: true });
 }
+
+function onMapPriorityModeChange() {
+  const mode = document.getElementById('mapPriorityMode')?.value || 'nearest20';
+  if (mode === 'nearest20' && !window.mapState.myLocation) {
+    locateMyPosition();
+  }
+  filterAndRenderMap();
+}
+
+window.onMapPriorityModeChange = onMapPriorityModeChange;
 
 function toggleMapCustomerDetails(panelId) {
   const panel = document.getElementById(panelId);
@@ -2072,6 +2209,8 @@ function resetMapFilters() {
   const targetToggle = document.getElementById('mapTargetFilterToggle');
   if (targetToggle) targetToggle.checked = false;
   syncMapTargetButtonState();
+  const priorityModeSelect = document.getElementById('mapPriorityMode');
+  if (priorityModeSelect) priorityModeSelect.value = 'nearest20';
   window.mapState.priorityRanks = {};
   window.mapState.mapVisibleCount = 20;
   loadMapDataAndRender();

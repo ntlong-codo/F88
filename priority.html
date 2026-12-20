@@ -142,7 +142,27 @@
     </div>
 
     <div class="priority-card p-2 mb-2">
-      <div class="fw-bold text-danger mb-2">💰 KPI thu tiền tháng</div>
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <span class="fw-bold text-danger">💰 KPI thu tiền tháng</span>
+        <button class="btn btn-sm btn-outline-secondary py-0 px-2" type="button" onclick="togglePriorityKpiConfig()">⚙️ Cài đặt KPI</button>
+      </div>
+      <div id="priorityKpiConfigBox" class="d-none mb-2 p-2 bg-light border rounded">
+        <div class="row g-2 align-items-end">
+          <div class="col-6">
+            <label class="form-label small fw-bold mb-1">KPI tháng (VNĐ)</label>
+            <input id="priorityKpiMonthlyTargetInput" type="number" min="0" step="1000000" class="form-control form-control-sm" />
+          </div>
+          <div class="col-6">
+            <label class="form-label small fw-bold mb-1">TB 3 tháng nguy cơ (VNĐ)</label>
+            <input id="priorityKpiRiskAverageInput" type="number" min="0" step="1000000" class="form-control form-control-sm" />
+          </div>
+          <div class="col-12 d-flex gap-2">
+            <button class="btn btn-sm btn-primary fw-bold flex-fill" type="button" onclick="savePriorityKpiSettings()">Lưu cài đặt</button>
+            <button class="btn btn-sm btn-outline-secondary" type="button" onclick="resetPriorityKpiSettings()">Mặc định (90tr / 60tr)</button>
+          </div>
+        </div>
+        <div class="small text-muted mt-1">Hợp đồng quá hạn &gt;1200 ngày được nhân x2 số tiền thanh toán vào KPI.</div>
+      </div>
       <div class="row g-2 text-center small fw-bold">
         <div class="col-6 col-md-3">
           <div class="summary-box">
@@ -152,7 +172,7 @@
         </div>
         <div class="col-6 col-md-3">
           <div class="summary-box">
-            <div class="meta-label">Đã thu</div>
+            <div class="meta-label">Đã thu (x2 HĐ &gt;1200 ngày)</div>
             <div id="priorityMoneyCollected" class="kpi-value text-success">0</div>
           </div>
         </div>
@@ -173,6 +193,13 @@
         <div id="priorityMoneyProgress" class="progress-bar bg-success" role="progressbar" style="width: 0%"></div>
       </div>
       <div class="small text-secondary mt-2" id="priorityMoneySubNote"></div>
+      <div class="small mt-1">
+        TB 3 tháng: <strong id="priorityMoneyAvg3m">--</strong>
+        (ngưỡng nguy cơ <strong id="priorityMoneyRiskThreshold">60.000.000 đ</strong>)
+      </div>
+      <div class="mt-1"><span id="priorityMoneyRiskBadge" class="badge bg-secondary">Chưa đủ dữ liệu 3 tháng</span></div>
+      <div id="priorityMoneyBreakdown" class="small text-muted mt-1"></div>
+      <div id="priorityMoneyDebtSummary" class="small text-secondary mt-1"></div>
     </div>
 
     <div class="priority-card p-2 mb-2">
@@ -191,6 +218,24 @@
     </div>
     <div id="priorityList">
       <div class="text-center text-muted py-4">Đang tải dữ liệu...</div>
+    </div>
+
+    <div class="priority-card p-2 mb-2 mt-3" id="sourceCustomerSection">
+      <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-2">
+        <span class="fw-bold text-success">💰 Khách nguồn (thanh toán)</span>
+        <select id="priorityPaymentMode" class="form-select form-select-sm fw-bold" style="max-width: 220px;" onchange="renderSourceCustomerSection()">
+          <option value="this_month">Tháng này</option>
+          <option value="previous_month">Tháng trước</option>
+          <option value="this_and_previous">Cả 2 tháng</option>
+        </select>
+      </div>
+      <div class="d-flex flex-wrap gap-2 small mb-2">
+        <span class="badge bg-primary">Cần theo dõi: <b id="priorityPaymentTotal">0</b></span>
+        <span class="badge bg-success">Đã TT tháng này: <b id="priorityPaymentPaid">0</b></span>
+        <span class="badge bg-warning text-dark">Chưa TT: <b id="priorityPaymentUnpaid">0</b></span>
+        <span class="badge bg-secondary">Đã tất toán: <b id="priorityPaymentSettled">0</b></span>
+      </div>
+      <div id="sourcePaymentList"><div class="text-center text-muted py-3">Chọn kỳ để xem khách nguồn.</div></div>
     </div>
   </div>
 

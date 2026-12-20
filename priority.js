@@ -7,8 +7,19 @@
     months: [],
     selectedMonth: '',
     allData: [],
+    loading: false,
+    monthlyTotals: {},
+    paymentPeriodsData: null
+  };
+
+  var sourceState = {
+    previousKey: '',
+    previousRows: null,
     loading: false
   };
+
+  var KPI_CONFIG_KEY = 'f88_kpi_config_v1';
+  var DEFAULT_KPI_CONFIG = { monthlyTarget: 90000000, riskAverage3m: 60000000 };
 
   var TIM_NHA_SCORES = {
     'Chưa tìm': 0,
@@ -21,6 +32,7 @@
   var HD_SCORES = {
     'Ăn Giựt': 0,
     'Mất khả năng TT': 1,
+    'Không liên lạc được/Né tránh': 1,
     'Đang kẹt tiền': 2,
     'Có khả năng': 3,
     'Hẹn Thanh Toán': 4,
@@ -111,6 +123,169 @@
 
   function formatMoney(value) {
     return Math.round(Number(value) || 0).toLocaleString('vi-VN') + ' đ';
+  }
+
+  function getKpiConfig() {
+    try {
+      var raw = localStorage.getItem(KPI_CONFIG_KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      var monthlyTarget = parseMoney(parsed && parsed.monthlyTarget);
+      var riskAverage3m = parseMoney(parsed && parsed.riskAverage3m);
+      return {
+        monthlyTarget: monthlyTarget > 0 ? monthlyTarget : DEFAULT_KPI_CONFIG.monthlyTarget,
+        riskAverage3m: riskAverage3m > 0 ? riskAverage3m : DEFAULT_KPI_CONFIG.riskAverage3m
+      };
+    } catch (error) {
+      return { monthlyTarget: DEFAULT_KPI_CONFIG.monthlyTarget, riskAverage3m: DEFAULT_KPI_CONFIG.riskAverage3m };
+    }
+  }
+
+  function writeKpiConfig(config) {
+    try {
+      localStorage.setItem(KPI_CONFIG_KEY, JSON.stringify({
+        monthlyTarget: parseMoney(config.monthlyTarget) || DEFAULT_KPI_CONFIG.monthlyTarget,
+        riskAverage3m: parseMoney(config.riskAverage3m) || DEFAULT_KPI_CONFIG.riskAverage3m
+      }));
+    } catch (error) {
+      console.warn('Không lưu được cài đặt KPI:', error);
+    }
+  }
+
+  function fillPriorityKpiConfigInputs() {
+    var config = getKpiConfig();
+    var targetInput = document.getElementById('priorityKpiMonthlyTargetInput');
+    var riskInput = document.getElementById('priorityKpiRiskAverageInput');
+    if (targetInput && document.activeElement !== targetInput) targetInput.value = String(config.monthlyTarget);
+    if (riskInput && document.activeElement !== riskInput) riskInput.value = String(config.riskAverage3m);
+  }
+
+  function togglePriorityKpiConfig() {
+    var box = document.getElementById('priorityKpiConfigBox');
+    if (!box) return;
+    var willShow = box.classList.contains('d-none');
+    box.classList.toggle('d-none', !willShow);
+    if (willShow) fillPriorityKpiConfigInputs();
+  }
+
+  function savePriorityKpiSettings() {
+    var targetInput = document.getElementById('priorityKpiMonthlyTargetInput');
+    var riskInput = document.getElementById('priorityKpiRiskAverageInput');
+    writeKpiConfig({
+      monthlyTarget: targetInput ? parseMoney(targetInput.value) : DEFAULT_KPI_CONFIG.monthlyTarget,
+      riskAverage3m: riskInput ? parseMoney(riskInput.value) : DEFAULT_KPI_CONFIG.riskAverage3m
+    });
+    fillPriorityKpiConfigInputs();
+    var moneyInput = document.getElementById('priorityMoneyTarget');
+    if (moneyInput && !loadMoneyTarget(priorityState.selectedMonth)) {
+      moneyInput.value = String(getKpiConfig().monthlyTarget);
+    }
+    renderMoneyKpi();
+    showToast('Đã lưu cài đặt KPI.', 'success');
+  }
+
+  function resetPriorityKpiSettings() {
+    writeKpiConfig(DEFAULT_KPI_CONFIG);
+    fillPriorityKpiConfigInputs();
+    renderMoneyKpi();
+    showToast('Đã đặt lại KPI mặc định: 90.000.000 đ / 60.000.000 đ.', 'info');
+  }
+
+  function getCustomerOverdueDays(customer) {
+    var raw = getField(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han']);
+    var num = Number(String(raw == null ? '' : raw).replace(/[^\d.-]/g, ''));
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  }
+
+  function getCustomerKpiWeight(customer) {
+    return getCustomerOverdueDays(customer) > 1200 ? 2 : 1;
+  }
+
+  function getCustomerPaidPeriods(customer) {
+    var raw = getField(customer, ['So_ky_da_dong', 'So_ky_thanh_toan', 'paid_periods']);
+    if (raw === '' || raw === undefined) return null;
+    var num = Number(String(raw).replace(/[^\d.-]/g, ''));
+    return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : null;
+  }
+
+  function getCustomerPaymentInsight(customer) {
+    var debt = parseMoney(getField(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc']));
+    var profile = getProfileInfo(customer);
+    var totalRecovery = profile.totalRecovery;
+    var original = debt + totalRecovery;
+    var recoveryRatio = original > 0 ? totalRecovery / original : 0;
+    var paidPeriods = getCustomerPaidPeriods(customer);
+    var isLowPriority = paidPeriods !== null && paidPeriods <= 2;
+    var intentKey = 'unknown';
+    var intentLabel = '';
+    if (debt > 0) {
+      if (isLowPriority && recoveryRatio < 0.2) {
+        intentKey = 'bad_intent';
+        intentLabel = '⚠️ Nghi vay để giựt';
+      } else if (recoveryRatio >= 0.4) {
+        intentKey = 'struggling';
+        intentLabel = '😥 Đang khó khăn';
+      } else if (isLowPriority) {
+        intentKey = 'low_priority';
+        intentLabel = '⬇️ Đóng ≤2 kỳ – ưu tiên thấp';
+      } else if (totalRecovery > 0) {
+        intentKey = 'normal';
+        intentLabel = '⏳ Đang trả bình thường';
+      }
+    } else if (totalRecovery > 0) {
+      intentKey = 'paid_off';
+      intentLabel = '✅ Đã trả xong';
+    }
+    return {
+      debt: debt,
+      totalRecovery: totalRecovery,
+      original: original,
+      recoveryRatio: recoveryRatio,
+      paidPeriods: paidPeriods,
+      isLowPriority: isLowPriority,
+      intentKey: intentKey,
+      intentLabel: intentLabel
+    };
+  }
+
+  function getCustomerStatusAssessment(customer) {
+    var overdueDays = getCustomerOverdueDays(customer);
+    var profile = getProfileInfo(customer);
+    var bucket = profile.bucket || '';
+    var timeBand = 'Chưa rõ quá hạn';
+    if (overdueDays > 0) {
+      if (overdueDays <= 120) timeBand = '≤120 ngày';
+      else if (overdueDays <= 150) timeBand = '121–150 ngày';
+      else if (overdueDays <= 365) timeBand = '151–365 ngày';
+      else if (overdueDays <= 1200) timeBand = '366–1200 ngày';
+      else timeBand = '>1200 ngày (x2 KPI)';
+    }
+    var longContract = overdueDays > 1200;
+    var bucketBand = '';
+    if (bucket) {
+      var b = bucket.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (b === 'B5') bucketBand = 'B5 – rủi ro rất cao';
+      else if (b === 'B4') bucketBand = 'B4 – rủi ro cao';
+      else if (b === 'B3') bucketBand = 'B3 – cần theo dõi';
+      else bucketBand = bucket;
+    }
+    return { overdueDays: overdueDays, timeBand: timeBand, longContract: longContract, bucket: bucket, bucketBand: bucketBand, kpiWeight: longContract ? 2 : 1 };
+  }
+
+  function applyPaymentPeriodsToRows(rows, periodsData) {
+    if (!Array.isArray(rows) || !rows.length || !periodsData) return;
+    var byContract = periodsData.byContract || {};
+    var byCif = periodsData.byCif || {};
+    var byName = periodsData.byName || {};
+    rows.forEach(function (customer) {
+      var contract = String(getField(customer, ['so_hd', 'sohd']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      var cif = String(getField(customer, ['CIF_CODE', 'CIF', 'Ma_CIF']) || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      var name = String(getField(customer, ['Ten_khach_hang']) || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      var count = null;
+      if (contract && byContract[contract] !== undefined) count = byContract[contract];
+      else if (cif && byCif[cif] !== undefined) count = byCif[cif];
+      else if (name && byName[name] !== undefined) count = byName[name];
+      customer.So_ky_da_dong = count === null ? 0 : count;
+    });
   }
 
   function getCustomerMonthlyCheckCount(customer) {
@@ -234,10 +409,15 @@
     var cif = String(getField(customer, ['CIF_CODE', 'CIF', 'Ma_CIF', 'Mã CIF']) || '').trim();
     var province = String(getField(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']) || '').trim();
     var region = String(getField(customer, ['REGION_TAM_TRU', 'Vung_Tam_Tru']) || '').trim();
-    var totalRecovery = parseMoneyValue(getField(customer, [
+    var totalRecovery = parseMoney(getField(customer, [
       'TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan', 'Tổng tiền đã thanh toán'
     ]));
     var lastPaymentDate = parseSheetDateValue(getField(customer, ['LAST_DATE', 'Ngay_thanh_toan_cuoi', 'Ngày thanh toán cuối']));
+    var lyDoKho = String(getField(customer, ['Ly_do_kho', 'Lý do khó', 'LyDoKho', 'Loai_kho']) || '').trim();
+    var provinceTamTru = String(getField(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']) || '').trim();
+    var provinceHoKhau = String(getField(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru']) || '').trim();
+    var provinceShop = String(getField(customer, ['PROVINCE_SHOP', 'Tinh_Shop']) || '').trim();
+    var xeStatus = String(getField(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']) || '').trim();
     return {
       noteCase: noteCase,
       bucket: bucket,
@@ -245,11 +425,82 @@
       nguon: nguon,
       product: product,
       cif: cif,
-      province: province,
+      province: provinceTamTru,
+      provinceTamTru: provinceTamTru,
+      provinceHoKhau: provinceHoKhau,
+      provinceShop: provinceShop,
+      xeStatus: xeStatus,
       region: region,
       totalRecovery: totalRecovery,
-      lastPaymentDate: lastPaymentDate
+      lastPaymentDate: lastPaymentDate,
+      lyDoKho: lyDoKho
     };
+  }
+
+  function normalizePlaceText(value) {
+    return String(value == null ? '' : value)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '');
+  }
+
+  function getLocationPriority(customer) {
+    var profile = getProfileInfo(customer);
+    var pTam = normalizePlaceText(profile.provinceTamTru);
+    var pHo = normalizePlaceText(profile.provinceHoKhau);
+    var pShop = normalizePlaceText(profile.provinceShop);
+    var sameProvince = !!(pShop && (pTam === pShop || pHo === pShop));
+    var sameTamTru = false;
+    var wardTam = normalizePlaceText(getField(customer, ['WARD_TAM_TRU']));
+    var wardHo = normalizePlaceText(getField(customer, ['WARD_HO_KHAU']));
+    if (wardTam && wardHo && wardTam === wardHo) sameTamTru = true;
+    else if (pTam && pHo) sameTamTru = pTam === pHo;
+    return { sameProvince: sameProvince, sameTamTru: sameTamTru };
+  }
+
+  function getInteractionBonus(customer) {
+    var profile = getProfileInfo(customer);
+    var timNha = String(getField(customer, ['Trang_thai_tim_nha']) || '').trim();
+    var hd = String(getField(customer, ['Trang_thai_hd']) || '').trim();
+    var doKho = String(getField(customer, ['Muc_do_kho']) || '').trim();
+    var hasAbility = ['Có khả năng', 'Hẹn Thanh Toán', 'Nhiều khả năng(Hẹn)'].indexOf(hd) !== -1;
+    var cooperative = ['Dễ làm việc', 'Trung lập'].indexOf(doKho) !== -1;
+    var loc = getLocationPriority(customer);
+    var bonus = 0;
+    var tags = [];
+    if (loc.sameProvince) {
+      bonus += 6;
+      tags.push({ text: '🏠 Cùng tỉnh với shop', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
+    }
+    if (loc.sameTamTru) {
+      bonus += 4;
+      tags.push({ text: '🏠 Tạm trú = thường trú', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
+    }
+    if (timNha === 'Gặp khách hàng' && hasAbility) {
+      bonus += 8;
+      tags.push({ text: '🤝 Gặp khách + có khả năng', cls: 'bg-primary-subtle text-primary-emphasis border-primary-subtle' });
+    }
+    if (timNha === 'Gặp người thân' && cooperative && hasAbility) {
+      bonus += 6;
+      tags.push({ text: '👪 Gặp người thân + hợp tác + có khả năng', cls: 'bg-primary-subtle text-primary-emphasis border-primary-subtle' });
+    }
+    if (profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà') {
+      bonus += 50;
+      tags.push({ text: '🚗🔥 Đã bán xe + thấy xe ở nhà – ưu tiên cao nhất', cls: 'bg-danger text-white border-danger' });
+    } else if (profile.xeStatus === 'Đã bán xe cho hợp đồng') {
+      bonus += 10;
+      tags.push({ text: '🚗 Đã bán xe cho hợp đồng', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle' });
+    } else if (profile.xeStatus === 'Xe đang ở nhà') {
+      bonus += 4;
+      tags.push({ text: '🚗 Xe đang ở nhà', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
+    } else if (profile.xeStatus === 'Không thấy xe') {
+      bonus -= 2;
+      tags.push({ text: '🚗 Không thấy xe', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle' });
+    }
+    return Object.assign({ bonus: bonus, tags: tags, hasAbility: hasAbility, cooperative: cooperative }, loc);
   }
 
   function isSameDay(a, b) {
@@ -315,6 +566,26 @@
     else if (profile.noteCase === 'B3 New') profileBoost += 4;
     else if (profile.noteCase === 'Thuyên chuyển') profileBoost += 2;
     if (profile.bucket === 'B3') profileBoost += 4;
+    if (profile.lyDoKho && ['Không có nhà / Địa chỉ sai', 'Tranh chấp / Pháp lý', 'Thái độ chống đối', 'Không có khả năng tài chính'].indexOf(profile.lyDoKho) !== -1) {
+      profileBoost -= 2;
+    }
+
+    var insight = getCustomerPaymentInsight(customer);
+    if (insight.isLowPriority) {
+      if (insight.intentKey === 'bad_intent') profileBoost -= 25;
+      else if (insight.intentKey === 'low_priority') profileBoost -= 15;
+      else profileBoost -= 8;
+    } else if (insight.intentKey === 'struggling') {
+      profileBoost += 3;
+    }
+    var assessment = getCustomerStatusAssessment(customer);
+    if (assessment.overdueDays > 0 && assessment.overdueDays <= 120) profileBoost += 2;
+    else if (assessment.overdueDays > 120 && assessment.overdueDays <= 150) profileBoost += 1;
+    if (assessment.bucketBand.indexOf('B4') === 0) profileBoost -= 3;
+    if (assessment.bucketBand.indexOf('B5') === 0) profileBoost -= 6;
+
+    var interaction = getInteractionBonus(customer);
+    profileBoost += interaction.bonus;
 
     var score = info.hdScore * 4 + info.timNhaScore * 3 + info.doKhoScore * 2 + dueBoost + coverageBoost + profileBoost;
 
@@ -341,16 +612,33 @@
     else if (profile.noteCase === 'B3 New') tags.push({ text: '🆕 B3 New', cls: 'bg-danger-subtle text-danger-emphasis border-danger-subtle' });
     else if (profile.noteCase === 'Thuyên chuyển') tags.push({ text: '🔁 Thuyên chuyển', cls: 'bg-info-subtle text-info-emphasis border-info-subtle' });
     if (profile.bucket === 'B3') tags.push({ text: '📦 Bucket B3', cls: 'bg-danger-subtle text-danger-emphasis border-danger-subtle' });
+    else if (assessment.bucketBand) tags.push({ text: '📦 ' + assessment.bucketBand, cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle' });
     if (profile.nguon) tags.push({ text: '🔖 ' + profile.nguon, cls: 'bg-light text-dark border-secondary-subtle' });
+    if (profile.lyDoKho) tags.push({ text: '🚧 ' + profile.lyDoKho, cls: 'bg-danger-subtle text-danger-emphasis border-danger-subtle' });
+    if (assessment.longContract) tags.push({ text: '⚡ HĐ >1200 ngày • x2 KPI', cls: 'bg-dark text-white border-dark' });
+    if (insight.isLowPriority) tags.push({ text: '⬇️ Ưu tiên thấp (≤2 kỳ)', cls: 'bg-secondary text-white border-secondary' });
+    if (insight.intentLabel) {
+      var intentCls = 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle';
+      if (insight.intentKey === 'bad_intent') intentCls = 'bg-danger text-white border-danger';
+      else if (insight.intentKey === 'struggling') intentCls = 'bg-warning-subtle text-warning-emphasis border-warning-subtle';
+      else if (insight.intentKey === 'paid_off') intentCls = 'bg-success-subtle text-success-emphasis border-success-subtle';
+      tags.push({ text: insight.intentLabel, cls: intentCls });
+    }
+    if (assessment.overdueDays > 0) tags.push({ text: '⏳ ' + assessment.timeBand, cls: 'bg-light text-dark border-secondary-subtle' });
+    (interaction.tags || []).forEach(function (tag) { tags.push(tag); });
 
     var tier = 'tier-normal';
-    if (info.hdScore >= 4 || appointmentTodayOrOverdue || planToday) tier = 'tier-hot';
-    else if (info.hdScore === 3 || (info.timNhaScore >= 4 && info.doKhoScore >= 3)) tier = 'tier-warm';
+    if (profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà') tier = 'tier-hot';
+    else if (info.hdScore >= 4 || appointmentTodayOrOverdue || planToday) tier = 'tier-hot';
+    else if (info.hdScore === 3 || (info.timNhaScore >= 4 && info.doKhoScore >= 3) || interaction.sameProvince || interaction.sameTamTru) tier = 'tier-warm';
 
     return {
       customer: customer,
       info: info,
       profile: profile,
+      insight: insight,
+      assessment: assessment,
+      interaction: interaction,
       checkCount: checkCount,
       score: score,
       dueBoost: dueBoost,
@@ -529,9 +817,10 @@
   function loadMoneyTarget(month) {
     try {
       var raw = localStorage.getItem(getMoneyTargetStorageKey(month));
-      return raw ? parseMoney(raw) : 0;
+      if (raw !== null && String(raw).trim() !== '' && parseMoney(raw) > 0) return parseMoney(raw);
+      return getKpiConfig().monthlyTarget;
     } catch (error) {
-      return 0;
+      return getKpiConfig().monthlyTarget;
     }
   }
 
@@ -547,33 +836,72 @@
     renderMoneyKpi();
   }
 
+  function sumWeightedCollected(rows) {
+    return (Array.isArray(rows) ? rows : []).reduce(function (sum, customer) {
+      var amount = parseMoney(getField(customer, ['So_tien_thanh_toan']));
+      return sum + amount * getCustomerKpiWeight(customer);
+    }, 0);
+  }
+
+  function getPreviousMonthKeys(monthKey, count) {
+    var normalized = normalizeMonthKey(monthKey || '');
+    var match = normalized.match(/^(\d{2})(\d{4})$/);
+    if (!match) return [];
+    var baseMonth = Number(match[1]);
+    var baseYear = Number(match[2]);
+    var keys = [];
+    for (var i = count - 1; i >= 0; i -= 1) {
+      var m = baseMonth - i;
+      var y = baseYear;
+      while (m <= 0) { m += 12; y -= 1; }
+      keys.push(String(m).padStart(2, '0') + y);
+    }
+    return keys;
+  }
+
+  function readSharedMonthTotal(monthKey) {
+    try {
+      var raw = localStorage.getItem('f88_sheet_cache_' + monthKey);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.data)) return sumWeightedCollected(parsed.data);
+      }
+    } catch (error) {}
+    var prio = readCache(monthKey);
+    if (prio && Array.isArray(prio.data)) return sumWeightedCollected(prio.data);
+    return null;
+  }
+
   function renderMoneyKpi() {
     var month = priorityState.selectedMonth;
+    var config = getKpiConfig();
     var target = loadMoneyTarget(month);
     var rows = priorityState.allData || [];
-    var collected = 0;
-    rows.forEach(function (customer) {
-      collected += parseMoney(getField(customer, ['So_tien_thanh_toan']));
-    });
+    var collected = sumWeightedCollected(rows);
 
     var priorityCollected = 0;
     rows.forEach(function (customer) {
       var info = getCustomerStatusInfo(customer);
-      if (info.isClassified) priorityCollected += parseMoney(getField(customer, ['So_tien_thanh_toan']));
+      if (info.isClassified) {
+        priorityCollected += parseMoney(getField(customer, ['So_tien_thanh_toan'])) * getCustomerKpiWeight(customer);
+      }
     });
 
     var missing = Math.max(0, target - collected);
     var percent = target > 0 ? (collected / target) * 100 : 0;
     var daysLeft = getDaysRemainingInMonth(month);
+    var riskThreshold = config.riskAverage3m;
 
     var setText = function (id, value) {
       var node = document.getElementById(id);
       if (node) node.textContent = value;
     };
+    fillPriorityKpiConfigInputs();
     setText('priorityMoneyTargetText', formatMoney(target));
     setText('priorityMoneyCollected', formatMoney(collected));
     setText('priorityMoneyMissing', target > 0 ? formatMoney(missing) : 'Chưa nhập KPI');
     setText('priorityMoneyPercent', target > 0 ? (Math.round(percent * 10) / 10) + '%' : '--');
+    setText('priorityMoneyRiskThreshold', formatMoney(riskThreshold));
     var progress = document.getElementById('priorityMoneyProgress');
     if (progress) {
       progress.style.width = Math.min(100, Math.max(0, percent)) + '%';
@@ -592,11 +920,50 @@
         } else {
           parts.push('✅ Đã đạt KPI thu tiền');
         }
-      } else if (target <= 0) {
-        parts.push('Nhập KPI thu tiền để theo dõi còn thiếu bao nhiêu');
       }
       noteEl.textContent = parts.join(' • ');
     }
+
+    var monthKeys = getPreviousMonthKeys(month, 3);
+    var apiTotals = priorityState.monthlyTotals || {};
+    var entries = monthKeys.map(function (key) {
+      var value = null;
+      if (key === month) value = collected;
+      else if (Object.prototype.hasOwnProperty.call(apiTotals, key)) value = parseMoney(apiTotals[key]);
+      else value = readSharedMonthTotal(key);
+      return { key: key, value: value };
+    });
+    var available = entries.filter(function (e) { return e.value !== null; });
+    var avg = available.length ? available.reduce(function (s, e) { return s + e.value; }, 0) / available.length : null;
+    setText('priorityMoneyAvg3m', avg !== null ? formatMoney(avg) + ' (' + available.length + ' tháng)' : '--');
+    setText('priorityMoneyBreakdown', entries.filter(function (e) { return e.value !== null; })
+      .map(function (e) { return formatMonthLabel(e.key) + ': ' + formatMoney(e.value); }).join(' • '));
+
+    var riskBadge = document.getElementById('priorityMoneyRiskBadge');
+    if (riskBadge) {
+      riskBadge.classList.remove('bg-danger', 'bg-warning', 'bg-success', 'bg-secondary', 'text-dark');
+      if (avg === null) {
+        riskBadge.classList.add('bg-secondary');
+        riskBadge.textContent = 'Chưa đủ dữ liệu 3 tháng';
+      } else if (avg < riskThreshold) {
+        riskBadge.classList.add('bg-danger');
+        riskBadge.textContent = '⚠️ Nguy cơ tháng cuối: TB ' + available.length + ' tháng ' + formatMoney(avg) + ' < ' + formatMoney(riskThreshold);
+      } else if (collected < target) {
+        riskBadge.classList.add('bg-warning', 'text-dark');
+        riskBadge.textContent = '⏳ Chưa đạt KPI tháng, còn thiếu ' + formatMoney(missing);
+      } else {
+        riskBadge.classList.add('bg-success');
+        riskBadge.textContent = '✅ Đạt KPI tháng';
+      }
+    }
+
+    var totalDebt = rows.reduce(function (sum, customer) {
+      return sum + parseMoney(getField(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc']));
+    }, 0);
+    var debtCount = rows.filter(function (customer) {
+      return parseMoney(getField(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc'])) > 0;
+    }).length;
+    setText('priorityMoneyDebtSummary', 'Tổng dư nợ gốc kỳ này: ' + formatMoney(totalDebt) + ' (' + debtCount + '/' + rows.length + ' khách có dư nợ)');
   }
 
   function buildDistribution(rows, fieldNames, orderList) {
@@ -633,6 +1000,7 @@
     var noteCaseDist = buildDistribution(activeRows, ['Note_case', 'Note case', 'Ghi_chu_case'], ['Paid/ptp tháng trước', 'B3 New', 'Thuyên chuyển', 'T02-T11']);
     var bucketDist = buildDistribution(activeRows, ['Bucket_hien_tai', 'Bucket_phan_bo (2)', 'Bucket_phan_bo', 'Bucket'], ['B3', 'B4']);
     var nguonDist = buildDistribution(activeRows, ['Nguon', 'Nguồn'], ['F88', 'CIMB']);
+    var lyDoKhoDist = buildDistribution(activeRows, ['Ly_do_kho', 'Lý do khó', 'LyDoKho'], ['Không có nhà / Địa chỉ sai', 'Né tránh / Không liên lạc được', 'Tranh chấp / Pháp lý', 'Không có khả năng tài chính', 'Thái độ chống đối', 'Khác']);
 
     var readyCount = activeCandidates.filter(function (item) { return item.info.hdScore >= 4; }).length;
     var potentialCount = activeCandidates.filter(function (item) { return item.info.hdScore === 3; }).length;
@@ -662,11 +1030,15 @@
       '<div class="mb-1"><span class="meta-label fw-bold">Note case:</span><br>' + chipsHtml(noteCaseDist) + '</div>' +
       '<div class="mb-1"><span class="meta-label fw-bold">Bucket hiện tại:</span><br>' + chipsHtml(bucketDist) + '</div>' +
       '<div class="mb-1"><span class="meta-label fw-bold">Nguồn:</span><br>' + chipsHtml(nguonDist) + '</div>' +
+      '<div class="mb-1"><span class="meta-label fw-bold">Lý do khó:</span><br>' + chipsHtml(lyDoKhoDist) + '</div>' +
       '<div class="small text-secondary mt-1">Khách chưa phân loại (không vào ưu tiên): <strong>' + unclassifiedCount + '</strong>' +
         ' • Khách đã tất toán: <strong>' + settledCount + '</strong></div>';
   }
 
   function renderPriorityList() {
+    if (priorityState.paymentPeriodsData) {
+      applyPaymentPeriodsToRows(priorityState.allData, priorityState.paymentPeriodsData);
+    }
     var showSettled = !!document.getElementById('priorityShowSettled')?.checked;
     var keyword = String(document.getElementById('prioritySearch')?.value || '').trim().toLowerCase();
     var stats = computeTargetStats(priorityState.allData);
@@ -746,10 +1118,20 @@
         : '<span class="text-muted small">Chưa có SĐT</span>';
       var profile = item.profile || getProfileInfo(c);
       var extraInfoParts = [];
+      if (item.insight) {
+        if (item.insight.debt > 0) extraInfoParts.push('Dư nợ gốc: ' + escapeHtml(formatMoney(item.insight.debt)));
+        if (item.insight.paidPeriods !== null) extraInfoParts.push('Số kỳ đã đóng: ' + item.insight.paidPeriods);
+        if (item.insight.original > 0) extraInfoParts.push('Tỷ lệ hoàn trả: ' + (Math.round(item.insight.recoveryRatio * 1000) / 10) + '%');
+      }
+      if (item.assessment && item.assessment.overdueDays > 0) {
+        extraInfoParts.push('Quá hạn: ' + item.assessment.overdueDays + ' ngày (' + escapeHtml(item.assessment.timeBand) + ')');
+      }
       if (profile.cif) extraInfoParts.push('CIF: ' + escapeHtml(profile.cif));
       if (profile.totalRecovery > 0) extraInfoParts.push('Lũy kế thu: ' + escapeHtml(formatMoney(profile.totalRecovery)));
       if (profile.lastPaymentDate) extraInfoParts.push('TT gần nhất: ' + escapeHtml(profile.lastPaymentDate.toLocaleDateString('vi-VN')));
       if (profile.bucket) extraInfoParts.push('Bucket: ' + escapeHtml(profile.bucket));
+      if (profile.lyDoKho) extraInfoParts.push('Lý do khó: ' + escapeHtml(profile.lyDoKho));
+      if (profile.xeStatus) extraInfoParts.push('Tình trạng xe: ' + escapeHtml(profile.xeStatus));
       if (profile.region || profile.province) extraInfoParts.push([profile.region, profile.province].filter(Boolean).join(' - '));
       var extraInfoHtml = extraInfoParts.length
         ? '<div class="small text-secondary mb-1">' + extraInfoParts.join(' • ') + '</div>'
@@ -786,13 +1168,185 @@
     renderKpiCards();
     renderMoneyKpi();
     renderPriorityList();
+    renderSourceCustomerSection();
+  }
+
+  function getPrevMonthKey(currentMonth) {
+    var key = normalizeMonthKey(currentMonth || '');
+    if (!/^\d{6}$/.test(key)) return '';
+    var year = Number(key.slice(2));
+    var month = Number(key.slice(0, 2));
+    var prevMonth = month - 1;
+    var prevYear = year;
+    if (prevMonth <= 0) { prevMonth = 12; prevYear -= 1; }
+    return String(prevMonth).padStart(2, '0') + String(prevYear);
+  }
+
+  function getSourceCustomerKey(row) {
+    return String(getField(row, ['so_hd']) || getField(row, ['Ten_khach_hang']) || getField(row, ['sdt']) || '').trim().toLowerCase();
+  }
+
+  function isSourceSettled(row) {
+    return String(getField(row, ['Trang_thai_hd']) || '').trim() === 'Đã tất toán';
+  }
+
+  function isSourcePaid(row) {
+    return parseMoney(getField(row, ['So_tien_thanh_toan'])) >= 500000 || isSourceSettled(row);
+  }
+
+  function renderPaymentRowsForSource(currentRows, previousRows, mode, listNode) {
+    try {
+      var currentPaidMap = new Map();
+      var currentRowMap = new Map();
+      currentRows.forEach(function (row) {
+        var key = getSourceCustomerKey(row);
+        if (!key) return;
+        currentRowMap.set(key, row);
+        if (isSourcePaid(row)) currentPaidMap.set(key, row);
+      });
+      var absorbSettlement = function (row) {
+        var key = getSourceCustomerKey(row);
+        var cur = key ? currentRowMap.get(key) : null;
+        if (!cur || !isSourceSettled(cur)) return row;
+        return Object.assign({}, row, cur, { rowMonth: normalizeMonthKey(cur.month || cur['month'] || priorityState.selectedMonth), currentPaid: true });
+      };
+      var previousSchedule = (previousRows || []).filter(isSourcePaid).map(function (row) {
+        return absorbSettlement(Object.assign({}, row, {
+          rowMonth: normalizeMonthKey(row.month || row['month'] || getPrevMonthKey(priorityState.selectedMonth)),
+          currentPaid: currentPaidMap.has(getSourceCustomerKey(row))
+        }));
+      });
+      var currentPaidRows = currentRows.filter(isSourcePaid).map(function (row) {
+        return Object.assign({}, row, { rowMonth: normalizeMonthKey(row.month || row['month'] || priorityState.selectedMonth), currentPaid: true });
+      });
+      var combined = [];
+      if (mode === 'this_month') combined = currentPaidRows;
+      else if (mode === 'previous_month') combined = previousSchedule;
+      else combined = previousSchedule.concat(currentPaidRows.filter(function (row) {
+        return !previousSchedule.some(function (prev) { return getSourceCustomerKey(prev) === getSourceCustomerKey(row); });
+      }));
+      var seen = new Set();
+      combined = combined.filter(function (row) {
+        var key = getSourceCustomerKey(row);
+        if (!key || seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+      combined.sort(function (a, b) {
+        var paidSort = Number(Boolean(b.currentPaid)) - Number(Boolean(a.currentPaid));
+        if (paidSort !== 0) return paidSort;
+        return parseMoney(getField(b, ['So_tien_thanh_toan'])) - parseMoney(getField(a, ['So_tien_thanh_toan']));
+      });
+      var settledRows = combined.filter(isSourceSettled);
+      var activeRows = combined.filter(function (row) { return !isSourceSettled(row); });
+      var setText = function (id, value) { var node = document.getElementById(id); if (node) node.textContent = String(value); };
+      setText('priorityPaymentTotal', activeRows.length);
+      setText('priorityPaymentPaid', activeRows.filter(function (r) { return r.currentPaid; }).length);
+      setText('priorityPaymentUnpaid', activeRows.filter(function (r) { return !r.currentPaid; }).length);
+      setText('priorityPaymentSettled', settledRows.length);
+
+      var renderCard = function (row, settled) {
+        var name = getField(row, ['Ten_khach_hang']) || 'Khách hàng';
+        var soHd = getField(row, ['so_hd']) || '---';
+        var phone = getField(row, ['sdt']);
+        var amount = parseMoney(getField(row, ['So_tien_thanh_toan']));
+        var rowMonth = normalizeMonthKey(row.rowMonth || row.month || row['month'] || priorityState.selectedMonth);
+        var status = settled ? '✅ Đã tất toán' : (row.currentPaid ? 'Đã TT tháng này' : 'Chưa TT tháng này');
+        var statusClass = settled ? 'bg-secondary' : (row.currentPaid ? 'bg-success' : 'bg-warning text-dark');
+        var gpsRaw = getField(row, ['GPS_Chinh', 'GPS_AP_NEW', 'GPS_AP_OLD', 'GPS_1', 'GPS_2', 'GPS_3', 'GPS_4', 'GPS_5']);
+        var gpsMatch = String(gpsRaw).match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+        var callHtml = phone ? '<a class="btn btn-sm btn-outline-success" href="tel:' + escapeHtml(phone.replace(/[^\d+]/g, '')) + '">📞 Gọi</a>' : '';
+        var dirHtml = gpsMatch ? '<a class="btn btn-sm btn-outline-primary" href="https://www.google.com/maps/dir/?api=1&destination=' + gpsMatch[1] + ',' + gpsMatch[2] + '" target="_blank" rel="noopener">🧭 Chỉ đường</a>' : '';
+        return '<div class="priority-item' + (settled ? ' opacity-75' : '') + '">' +
+          '<div class="d-flex justify-content-between align-items-start gap-2">' +
+            '<div><div class="fw-bold ' + (settled ? 'text-secondary' : 'text-primary') + '">' + escapeHtml(name) + '</div>' +
+            '<div class="small text-secondary">HĐ: ' + escapeHtml(soHd) + (phone ? ' | SĐT: ' + escapeHtml(phone) : '') + '</div></div>' +
+            '<span class="badge ' + statusClass + '">' + status + '</span>' +
+          '</div>' +
+          '<div class="d-flex justify-content-between mt-2 small text-secondary flex-wrap gap-2">' +
+            '<span>💰 Số tiền: <b class="text-dark">' + (amount > 0 ? escapeHtml(formatMoney(amount)) : (settled ? 'Đã tất toán' : '0 đ')) + '</b></span>' +
+            '<span>📅 Kỳ: <b>' + escapeHtml(formatMonthLabel(rowMonth)) + '</b></span>' +
+          '</div>' +
+          ((callHtml || dirHtml) ? '<div class="d-flex gap-2 mt-2 flex-wrap">' + callHtml + dirHtml + '</div>' : '') +
+        '</div>';
+      };
+
+      if (!activeRows.length && !settledRows.length) {
+        listNode.innerHTML = '<div class="text-center text-muted py-3">Không có khách thanh toán trên 500.000 hoặc đã tất toán trong khoảng thời gian này.</div>';
+        return;
+      }
+      var html = activeRows.map(function (r) { return renderCard(r, false); }).join('');
+      if (settledRows.length) {
+        html += '<div class="small fw-bold text-secondary mt-2 mb-1">✅ Đã tất toán (' + settledRows.length + ')</div>' +
+          settledRows.map(function (r) { return renderCard(r, true); }).join('');
+      }
+      listNode.innerHTML = html;
+    } catch (error) {
+      console.error(error);
+      listNode.innerHTML = '<div class="text-center text-danger py-3">Lỗi hiển thị khách nguồn.</div>';
+    }
+  }
+
+  function renderSourceCustomerSection() {
+    var listNode = document.getElementById('sourcePaymentList');
+    if (!listNode) return;
+    var mode = document.getElementById('priorityPaymentMode')?.value || 'this_month';
+    var currentRows = priorityState.allData || [];
+    var needPrevious = mode === 'previous_month' || mode === 'this_and_previous';
+    var prevKey = getPrevMonthKey(priorityState.selectedMonth);
+    if (needPrevious && prevKey) {
+      if (sourceState.previousKey === prevKey && Array.isArray(sourceState.previousRows)) {
+        renderPaymentRowsForSource(currentRows, sourceState.previousRows, mode, listNode);
+        return;
+      }
+      if (!sourceState.loading) {
+        sourceState.loading = true;
+        listNode.innerHTML = '<div class="text-center text-muted py-3">Đang tải dữ liệu tháng trước...</div>';
+        window.F88_API.fetch('getData', { month: prevKey }).then(function (result) {
+          var rows = result && Array.isArray(result.data) ? result.data : [];
+          sourceState.previousKey = prevKey;
+          sourceState.previousRows = rows;
+          writeCache(prevKey, rows);
+        }).catch(function (error) {
+          console.warn('Không tải được tháng trước cho khách nguồn:', error);
+          sourceState.previousKey = prevKey;
+          sourceState.previousRows = [];
+        }).finally(function () {
+          sourceState.loading = false;
+          renderSourceCustomerSection();
+        });
+      }
+      return;
+    }
+    renderPaymentRowsForSource(currentRows, sourceState.previousKey === prevKey ? (sourceState.previousRows || []) : [], mode, listNode);
+  }
+
+  function loadPriorityMonthlyTotals() {
+    return window.F88_API.fetch('monthlyTotals').then(function (result) {
+      if (result && result.success !== false && result.totals && typeof result.totals === 'object') {
+        priorityState.monthlyTotals = result.totals;
+        renderMoneyKpi();
+      }
+    }).catch(function (error) { console.warn('Không tải được tổng thu theo tháng:', error); });
+  }
+
+  function loadPriorityPaymentPeriods() {
+    return window.F88_API.fetch('paymentPeriods').then(function (result) {
+      if (result && result.success !== false && result.byContract) {
+        priorityState.paymentPeriodsData = result;
+        applyPaymentPeriodsToRows(priorityState.allData, result);
+        renderPriorityList();
+      }
+    }).catch(function (error) { console.warn('Không tải được số kỳ đã đóng:', error); });
   }
 
   function changePriorityMonth(value) {
     var month = normalizeMonthKey(value || '');
     if (!month) return;
+    sourceState.previousKey = '';
+    sourceState.previousRows = null;
     var targetInput = document.getElementById('priorityMoneyTarget');
-    if (targetInput) targetInput.value = loadMoneyTarget(month) ? String(loadMoneyTarget(month)) : '';
+    if (targetInput) targetInput.value = String(loadMoneyTarget(month));
     loadPriorityData(month);
   }
 
@@ -814,8 +1368,7 @@
       }
       var targetInput = document.getElementById('priorityMoneyTarget');
       if (targetInput) {
-        var saved = loadMoneyTarget(month);
-        targetInput.value = saved ? String(saved) : '';
+        targetInput.value = String(loadMoneyTarget(month));
       }
       return loadPriorityData(month);
     }).catch(function (error) {
@@ -823,6 +1376,9 @@
       setSyncNote('Không tải được danh sách kỳ: ' + (error && error.message ? error.message : 'lỗi không xác định'));
       showToast('Không tải được danh sách kỳ.', 'danger');
     });
+
+    loadPriorityMonthlyTotals();
+    loadPriorityPaymentPeriods();
 
     var searchEl = document.getElementById('prioritySearch');
     if (searchEl) {
@@ -844,6 +1400,10 @@
   window.reloadPriorityData = reloadPriorityData;
   window.savePriorityMoneyTarget = savePriorityMoneyTarget;
   window.renderPriorityList = renderPriorityList;
+  window.renderSourceCustomerSection = renderSourceCustomerSection;
+  window.togglePriorityKpiConfig = togglePriorityKpiConfig;
+  window.savePriorityKpiSettings = savePriorityKpiSettings;
+  window.resetPriorityKpiSettings = resetPriorityKpiSettings;
 
   if (window.F88Auth && typeof window.F88Auth.whenReady === 'function') {
     window.F88Auth.whenReady(initPriorityPage);
