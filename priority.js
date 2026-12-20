@@ -13,7 +13,8 @@
     currentPage: 1,
     pageSize: 20,
     lastListSignature: '',
-    expandedRowIndex: null
+    expandedRowIndex: null,
+    pendingPriorityResort: false
   };
 
   var sourceState = {
@@ -1088,6 +1089,7 @@
     if (priorityState.paymentPeriodsData) {
       applyPaymentPeriodsToRows(priorityState.allData, priorityState.paymentPeriodsData);
     }
+    priorityState.pendingPriorityResort = false;
     var showSettled = !!document.getElementById('priorityShowSettled')?.checked;
     var keyword = String(document.getElementById('prioritySearch')?.value || '').trim().toLowerCase();
     var stats = computeTargetStats(priorityState.allData);
@@ -1254,7 +1256,7 @@
       }).join('');
       return '<div class="col-12 col-md-6">' +
         '<label class="form-label small fw-bold text-secondary mb-1">' + escapeHtml(label) + '</label>' +
-        '<select class="form-select form-select-sm" onclick="event.stopPropagation()" onchange="updatePriorityCustomerField(' + rowIndex + ', \'' + fieldName + '\', this.value)">' +
+        '<select class="form-select form-select-sm" data-field="' + fieldName + '" onclick="event.stopPropagation()" onchange="updatePriorityCustomerField(' + rowIndex + ', \'' + fieldName + '\', this.value)">' +
           optionsHtml +
         '</select>' +
       '</div>';
@@ -1316,7 +1318,14 @@
     var target = Number(rowIndex);
     if (!target) return;
     var isSame = Number(priorityState.expandedRowIndex) === target;
-    priorityState.expandedRowIndex = isSame ? null : target;
+    var nextExpanded = isSame ? null : target;
+    var needsResort = !!priorityState.pendingPriorityResort;
+    priorityState.expandedRowIndex = nextExpanded;
+    if (needsResort) {
+      // Vừa sửa phân loại trong lúc card mở: chỉ xếp lại thứ tự khi đóng/mở khách khác.
+      renderPriorityList();
+      return;
+    }
     var items = document.querySelectorAll('#priorityList .priority-item');
     Array.prototype.forEach.call(items, function (item) {
       var row = Number(item.getAttribute('data-row'));
@@ -1336,14 +1345,15 @@
     });
     if (!customer) return;
     var oldValue = customer[fieldName];
+    var wasPending = !!priorityState.pendingPriorityResort;
     customer[fieldName] = value;
-    renderPriorityList();
+    priorityState.pendingPriorityResort = true;
     if (!window.F88_API || typeof window.F88_API.post !== 'function') return;
     var payload = { rowIndex: target, monthTab: priorityState.selectedMonth, data: {} };
     payload.data[fieldName] = value;
     window.F88_API.post('updateCustomer', payload).then(function () {
       writeCache(priorityState.selectedMonth, priorityState.allData);
-      showToast('Đã cập nhật phân loại.', 'success');
+      showToast('Đã cập nhật phân loại (thứ tự sẽ xếp lại khi đóng/mở khách khác).', 'success');
     }).catch(function (error) {
       console.error(error);
       if (window.F88Offline && typeof window.F88Offline.isNetworkError === 'function' && window.F88Offline.isNetworkError(error)) {
@@ -1353,7 +1363,11 @@
         return;
       }
       customer[fieldName] = oldValue;
-      renderPriorityList();
+      priorityState.pendingPriorityResort = wasPending;
+      var item = document.querySelector('#priorityList .priority-item[data-row="' + target + '"]');
+      var selectEl = item ? item.querySelector('select[data-field="' + fieldName + '"]') : null;
+      if (selectEl) selectEl.value = String(oldValue == null ? '' : oldValue);
+      if (Number(priorityState.expandedRowIndex) !== target) renderPriorityList();
       showToast('Không cập nhật được phân loại.', 'danger');
     });
   }
