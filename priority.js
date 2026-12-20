@@ -417,7 +417,7 @@
     var provinceTamTru = String(getField(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']) || '').trim();
     var provinceHoKhau = String(getField(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru']) || '').trim();
     var provinceShop = String(getField(customer, ['PROVINCE_SHOP', 'Tinh_Shop']) || '').trim();
-    var xeStatus = String(getField(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']) || '').trim();
+    var xeStatus = normalizeVehicleStatus(getField(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']));
     return {
       noteCase: noteCase,
       bucket: bucket,
@@ -436,6 +436,27 @@
       lyDoKho: lyDoKho
     };
   }
+
+  function normalizeVehicleStatus(value) {
+    var v = String(value == null ? '' : value).trim();
+    if (!v) return '';
+    if (v.indexOf('thấy xe ở nhà') !== -1 || v.indexOf('xác nhận thấy xe') !== -1) return 'Thấy xe ở nhà';
+    if (v.indexOf('công an') !== -1) return 'Bị công an giữ xe';
+    if (v.indexOf('Đã bán xe') !== -1) return 'Đã bán xe';
+    if (v.indexOf('Mất xe') !== -1 || v.indexOf('Không thấy xe') !== -1) return 'Mất xe';
+    if (v.indexOf('Còn xe') !== -1 || v.indexOf('Xe đang ở nhà') !== -1) return 'Còn xe';
+    if (v.indexOf('Chưa biết') !== -1 || v.indexOf('Chưa kiểm tra') !== -1) return 'Chưa biết';
+    return v;
+  }
+
+  var VEHICLE_PRIORITY_SCORES = {
+    'Đã bán xe': -25,
+    'Mất xe': -12,
+    'Chưa biết': 0,
+    'Bị công an giữ xe': 0,
+    'Còn xe': 10,
+    'Thấy xe ở nhà': 50
+  };
 
   function normalizePlaceText(value) {
     return String(value == null ? '' : value)
@@ -487,18 +508,19 @@
       bonus += 6;
       tags.push({ text: '👪 Gặp người thân + hợp tác + có khả năng', cls: 'bg-primary-subtle text-primary-emphasis border-primary-subtle' });
     }
-    if (profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà') {
-      bonus += 50;
-      tags.push({ text: '🚗🔥 Đã bán xe + thấy xe ở nhà – ưu tiên cao nhất', cls: 'bg-danger text-white border-danger' });
-    } else if (profile.xeStatus === 'Đã bán xe cho hợp đồng') {
-      bonus += 10;
-      tags.push({ text: '🚗 Đã bán xe cho hợp đồng', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle' });
-    } else if (profile.xeStatus === 'Xe đang ở nhà') {
-      bonus += 4;
-      tags.push({ text: '🚗 Xe đang ở nhà', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
-    } else if (profile.xeStatus === 'Không thấy xe') {
-      bonus -= 2;
-      tags.push({ text: '🚗 Không thấy xe', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle' });
+    if (profile.xeStatus && VEHICLE_PRIORITY_SCORES.hasOwnProperty(profile.xeStatus)) {
+      bonus += VEHICLE_PRIORITY_SCORES[profile.xeStatus];
+    }
+    if (profile.xeStatus === 'Thấy xe ở nhà') {
+      tags.push({ text: '🚗🔥 Thấy xe ở nhà – ưu tiên cao nhất', cls: 'bg-danger text-white border-danger' });
+    } else if (profile.xeStatus === 'Còn xe') {
+      tags.push({ text: '🚗 Còn xe', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
+    } else if (profile.xeStatus === 'Bị công an giữ xe') {
+      tags.push({ text: '🚓 Bị công an giữ xe', cls: 'bg-info-subtle text-info-emphasis border-info-subtle' });
+    } else if (profile.xeStatus === 'Mất xe') {
+      tags.push({ text: '🚗 Mất xe', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle' });
+    } else if (profile.xeStatus === 'Đã bán xe') {
+      tags.push({ text: '🚗 Đã bán xe', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle' });
     }
     return Object.assign({ bonus: bonus, tags: tags, hasAbility: hasAbility, cooperative: cooperative }, loc);
   }
@@ -628,7 +650,7 @@
     (interaction.tags || []).forEach(function (tag) { tags.push(tag); });
 
     var tier = 'tier-normal';
-    if (profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà') tier = 'tier-hot';
+    if (profile.xeStatus === 'Thấy xe ở nhà') tier = 'tier-hot';
     else if (info.hdScore >= 4 || appointmentTodayOrOverdue || planToday) tier = 'tier-hot';
     else if (info.hdScore === 3 || (info.timNhaScore >= 4 && info.doKhoScore >= 3) || interaction.sameProvince || interaction.sameTamTru) tier = 'tier-warm';
 

@@ -162,14 +162,16 @@ function getShopProvinceCode(shopName) {
 function getCustomerTamTruStatus(customer) {
   const hoKhau = String(customer.WARD_HO_KHAU || customer['WARD_HO_KHAU'] || '').trim();
   const tamTru = String(customer.WARD_TAM_TRU || customer['WARD_TAM_TRU'] || '').trim();
+  const pTam = normalizePlaceText(getCustomerFieldValue(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']));
+  const pHo = normalizePlaceText(getCustomerFieldValue(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru']));
 
-  if (!tamTru || !hoKhau) return null;
-  if (tamTru.toLowerCase() === hoKhau.toLowerCase()) return null;
-
-  return {
-    label: 'Tạm Trú',
-    kind: 'tam_tru'
-  };
+  if (!tamTru && !pTam) return null;
+  const wardSame = !!(hoKhau && tamTru && normalizePlaceText(hoKhau) === normalizePlaceText(tamTru));
+  const provinceSame = !!(pTam && pHo && pTam === pHo);
+  if (wardSame || provinceSame) {
+    return { label: 'Tạm trú = thường trú', kind: 'same_tam_tru' };
+  }
+  return { label: 'Tạm Trú', kind: 'tam_tru' };
 }
 
 function getCustomerProvinceLocationStatus(customer) {
@@ -1625,7 +1627,8 @@ function getCustomerProfileInfo(customer) {
   const provinceTamTru = String(getCustomerFieldValue(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']) || '').trim();
   const provinceHoKhau = String(getCustomerFieldValue(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru']) || '').trim();
   const provinceShop = String(getCustomerFieldValue(customer, ['PROVINCE_SHOP', 'Tinh_Shop']) || '').trim();
-  const xeStatus = String(getCustomerFieldValue(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']) || '').trim();
+  const rawXeStatus = String(getCustomerFieldValue(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe', 'Trang_thai_xe']) || '').trim();
+  const xeStatus = normalizeVehicleStatus(rawXeStatus);
   return {
     noteCase,
     bucket: bucketCurrent,
@@ -1654,6 +1657,27 @@ function normalizePlaceText(value) {
     .toLowerCase()
     .replace(/[^a-z0-9]/g, '');
 }
+
+function normalizeVehicleStatus(value) {
+  const v = String(value == null ? '' : value).trim();
+  if (!v) return '';
+  if (v.indexOf('thấy xe ở nhà') !== -1 || v.indexOf('xác nhận thấy xe') !== -1) return 'Thấy xe ở nhà';
+  if (v.indexOf('công an') !== -1) return 'Bị công an giữ xe';
+  if (v.indexOf('Đã bán xe') !== -1) return 'Đã bán xe';
+  if (v.indexOf('Mất xe') !== -1 || v.indexOf('Không thấy xe') !== -1) return 'Mất xe';
+  if (v.indexOf('Còn xe') !== -1 || v.indexOf('Xe đang ở nhà') !== -1) return 'Còn xe';
+  if (v.indexOf('Chưa biết') !== -1 || v.indexOf('Chưa kiểm tra') !== -1) return 'Chưa biết';
+  return v;
+}
+
+var VEHICLE_PRIORITY_SCORES = {
+  'Đã bán xe': -25,
+  'Mất xe': -12,
+  'Chưa biết': 0,
+  'Bị công an giữ xe': 0,
+  'Còn xe': 10,
+  'Thấy xe ở nhà': 50
+};
 
 function getCustomerLocationPriority(customer) {
   const profile = getCustomerProfileInfo(customer);
@@ -1686,11 +1710,9 @@ function getCustomerInteractionBonus(customer) {
   const tags = [];
   if (loc.sameProvince) {
     bonus += 6;
-    tags.push({ text: '🏠 Cùng tỉnh với shop', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
   }
   if (loc.sameTamTru) {
     bonus += 4;
-    tags.push({ text: '🏠 Tạm trú = thường trú', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
   }
   if (timNha === 'Gặp khách hàng' && hasAbility) {
     bonus += 8;
@@ -1700,18 +1722,19 @@ function getCustomerInteractionBonus(customer) {
     bonus += 6;
     tags.push({ text: '👪 Gặp người thân + hợp tác + có khả năng', cls: 'bg-primary-subtle text-primary-emphasis border-primary-subtle' });
   }
-  if (profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà') {
-    bonus += 50;
-    tags.push({ text: '🚗🔥 Đã bán xe + thấy xe ở nhà – ưu tiên cao nhất', cls: 'bg-danger text-white border-danger' });
-  } else if (profile.xeStatus === 'Đã bán xe cho hợp đồng') {
-    bonus += 10;
-    tags.push({ text: '🚗 Đã bán xe cho hợp đồng', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle' });
-  } else if (profile.xeStatus === 'Xe đang ở nhà') {
-    bonus += 4;
-    tags.push({ text: '🚗 Xe đang ở nhà', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
-  } else if (profile.xeStatus === 'Không thấy xe') {
-    bonus -= 2;
-    tags.push({ text: '🚗 Không thấy xe', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle' });
+  if (profile.xeStatus && VEHICLE_PRIORITY_SCORES.hasOwnProperty(profile.xeStatus)) {
+    bonus += VEHICLE_PRIORITY_SCORES[profile.xeStatus];
+  }
+  if (profile.xeStatus === 'Thấy xe ở nhà') {
+    tags.push({ text: '🚗🔥 Thấy xe ở nhà – ưu tiên cao nhất', cls: 'bg-danger text-white border-danger' });
+  } else if (profile.xeStatus === 'Còn xe') {
+    tags.push({ text: '🚗 Còn xe', cls: 'bg-success-subtle text-success-emphasis border-success-subtle' });
+  } else if (profile.xeStatus === 'Bị công an giữ xe') {
+    tags.push({ text: '🚓 Bị công an giữ xe', cls: 'bg-info-subtle text-info-emphasis border-info-subtle' });
+  } else if (profile.xeStatus === 'Mất xe') {
+    tags.push({ text: '🚗 Mất xe', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle' });
+  } else if (profile.xeStatus === 'Đã bán xe') {
+    tags.push({ text: '🚗 Đã bán xe', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle' });
   }
   return Object.assign({ bonus, tags, hasAbility, cooperative }, loc);
 }
@@ -3246,7 +3269,9 @@ function buildCustomerCardHtml(customer, index) {
   const provinceStatus = getCustomerProvinceLocationStatus(customer);
   const provinceBadgeHtml = provinceStatus ? `<span class="badge ${provinceStatus.isInProvince ? 'bg-success-subtle text-success-emphasis border border-success-subtle' : 'bg-warning-subtle text-warning-emphasis border border-warning-subtle'}">${provinceStatus.label}</span>` : '';
   const tamTruStatus = getCustomerTamTruStatus(customer);
-  const tamTruBadgeHtml = tamTruStatus ? `<span class="badge" style="background-color:#f3e8ff;color:#6d28d9;border:1px solid #d8b4fe;">${tamTruStatus.label}</span>` : '';
+  const tamTruBadgeHtml = tamTruStatus
+    ? `<span class="badge" style="${tamTruStatus.kind === 'same_tam_tru' ? 'background-color:#dcfce7;color:#166534;border:1px solid #86efac;' : 'background-color:#f3e8ff;color:#6d28d9;border:1px solid #d8b4fe;'}">${tamTruStatus.label}</span>`
+    : '';
   const categoryBadges = getCustomerCategoryBadges(customer);
   const planBadgeHtml = planTodayPending ? '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">📅 Kế hoạch hôm nay</span>' : (customer.kehoachngay || customer['kehoachngay'] || customer.KehoachNgay || customer['KehoachNgay'] ? `<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📅 ${escapeHtml(formatDateForDisplay(customer.kehoachngay || customer['kehoachngay'] || customer.KehoachNgay || customer['KehoachNgay']))}</span>` : '');
   const appointmentBadgeHtml = getAppointmentBadgeHtml(customer);
@@ -3295,8 +3320,6 @@ function buildCustomerCardHtml(customer, index) {
             ${overdueRaw > 0 ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle">⏰ ${escapeHtml(ngayQuaHan)}</span>` : '<span class="badge bg-light text-secondary border border-secondary-subtle">⏰ ---</span>'}
             ${assessment.longContract ? '<span class="badge bg-dark text-white">⚡ HĐ &gt;1200 ngày • x2 KPI</span>' : ''}
             ${insight.isLowPriority ? '<span class="badge bg-secondary text-white">⬇️ Ưu tiên thấp (≤2 kỳ)</span>' : ''}
-            ${profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà' ? '<span class="badge bg-danger text-white">🚗🔥 Ưu tiên cao nhất: đã bán xe + thấy xe ở nhà</span>' : ''}
-            ${interaction.tags.filter(t => t.text.indexOf('🚗') !== 0 && t.text.indexOf('🏠') !== 0 && t.text.indexOf('🤝') !== 0 && t.text.indexOf('👪') !== 0).map(tag => `<span class="badge border ${tag.cls}">${escapeHtml(tag.text)}</span>`).join('')}
             ${insight.intentLabel ? `<span class="badge border ${intentBadgeClass}">${escapeHtml(insight.intentLabel)}</span>` : ''}
             ${priorityBadgeHtml}
           </div>
@@ -3312,8 +3335,7 @@ function buildCustomerCardHtml(customer, index) {
             <div class="d-flex align-items-center gap-1 flex-wrap">
               ${profile.noteCase ? `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">🏷️ ${escapeHtml(profile.noteCase)}</span>` : ''}
               ${profile.lyDoKho ? `<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle">🚧 ${escapeHtml(profile.lyDoKho)}</span>` : ''}
-              ${profile.xeStatus ? `<span class="badge ${profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà' ? 'bg-danger text-white' : 'bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle'}">🚗 ${escapeHtml(profile.xeStatus)}</span>` : ''}
-              ${interaction.tags.filter(t => t.text.indexOf('🏠') === 0 || t.text.indexOf('🤝') === 0 || t.text.indexOf('👪') === 0).map(tag => `<span class="badge border ${tag.cls}">${escapeHtml(tag.text)}</span>`).join('')}
+              ${interaction.tags.map(tag => `<span class="badge border ${tag.cls}">${escapeHtml(tag.text)}</span>`).join('')}
               ${profile.bucket ? `<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">📦 ${escapeHtml(profile.bucket)}</span>` : ''}
               ${profile.nguon ? `<span class="badge bg-light text-dark border">🔖 ${escapeHtml(profile.nguon)}${isMbBank ? ' • +5% tất toán' : ''}</span>` : ''}
               ${provinceBadgeHtml || ''}
@@ -3430,13 +3452,14 @@ function buildCustomerCardHtml(customer, index) {
               </select>
             </div>
             <div class="col-12">
-              <label class="small text-muted fw-bold mb-1" title="Tình trạng xe theo hợp đồng: đã bán xe nhưng xác nhận thấy xe ở nhà sẽ ưu tiên cao nhất">Tình trạng xe:</label>
+              <label class="small text-muted fw-bold mb-1" title="Tình trạng xe từ thấp tới cao: Đã bán xe (trừ nhiều nhất) → Mất xe (trừ) → Chưa biết / Bị công an giữ xe (thường) → Còn xe (cộng) → Thấy xe ở nhà (cộng nhiều nhất)">Tình trạng xe:</label>
               <select class="form-select form-select-sm" onchange="updateFieldAndNotify(${rowIndex}, 'Tinh_trang_xe', this.value)">
-                <option value="" ${!profile.xeStatus ? 'selected' : ''}>— Chưa kiểm tra —</option>
-                <option value="Xe đang ở nhà" ${profile.xeStatus === 'Xe đang ở nhà' ? 'selected' : ''}>🏠 Xe đang ở nhà</option>
-                <option value="Đã bán xe cho hợp đồng" ${profile.xeStatus === 'Đã bán xe cho hợp đồng' ? 'selected' : ''}>🚗 Đã bán xe cho hợp đồng</option>
-                <option value="Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà" ${profile.xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà' ? 'selected' : ''}>🚗🔥 Đã bán xe + xác nhận thấy xe ở nhà (ưu tiên cao nhất)</option>
-                <option value="Không thấy xe" ${profile.xeStatus === 'Không thấy xe' ? 'selected' : ''}>❓ Không thấy xe</option>
+                <option value="Đã bán xe" ${profile.xeStatus === 'Đã bán xe' ? 'selected' : ''}>🚗 Đã bán xe (trừ điểm nhiều nhất)</option>
+                <option value="Mất xe" ${profile.xeStatus === 'Mất xe' ? 'selected' : ''}>🚗 Mất xe (trừ điểm)</option>
+                <option value="Chưa biết" ${!profile.xeStatus || profile.xeStatus === 'Chưa biết' ? 'selected' : ''}>— Chưa biết —</option>
+                <option value="Bị công an giữ xe" ${profile.xeStatus === 'Bị công an giữ xe' ? 'selected' : ''}>🚓 Bị công an giữ xe</option>
+                <option value="Còn xe" ${profile.xeStatus === 'Còn xe' ? 'selected' : ''}>🚗 Còn xe (cộng điểm)</option>
+                <option value="Thấy xe ở nhà" ${profile.xeStatus === 'Thấy xe ở nhà' ? 'selected' : ''}>🚗🔥 Thấy xe ở nhà (cộng nhiều nhất)</option>
               </select>
             </div>
           </div>

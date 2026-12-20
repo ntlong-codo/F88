@@ -228,14 +228,16 @@ function getShopProvinceCode(shopName) {
 function getCustomerTamTruStatus(customer) {
   const hoKhau = String(customer.WARD_HO_KHAU || customer['WARD_HO_KHAU'] || '').trim();
   const tamTru = String(customer.WARD_TAM_TRU || customer['WARD_TAM_TRU'] || '').trim();
+  const pTam = normalizeMapPlaceText(getObjectValueByAnyKey(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']));
+  const pHo = normalizeMapPlaceText(getObjectValueByAnyKey(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau']));
 
-  if (!tamTru || !hoKhau) return null;
-  if (tamTru.toLowerCase() === hoKhau.toLowerCase()) return null;
-
-  return {
-    label: 'Tạm Trú',
-    kind: 'tam_tru'
-  };
+  if (!tamTru && !pTam) return null;
+  const wardSame = !!(hoKhau && tamTru && normalizeMapPlaceText(hoKhau) === normalizeMapPlaceText(tamTru));
+  const provinceSame = !!(pTam && pHo && pTam === pHo);
+  if (wardSame || provinceSame) {
+    return { label: 'Tạm trú = thường trú', kind: 'same_tam_tru' };
+  }
+  return { label: 'Tạm Trú', kind: 'tam_tru' };
 }
 
 function getCustomerProvinceLocationStatus(customer) {
@@ -1446,11 +1448,32 @@ function getMapLocationPriority(customer) {
   return { sameProvince, sameTamTru };
 }
 
+function normalizeMapVehicleStatus(value) {
+  const v = String(value == null ? '' : value).trim();
+  if (!v) return '';
+  if (v.indexOf('thấy xe ở nhà') !== -1 || v.indexOf('xác nhận thấy xe') !== -1) return 'Thấy xe ở nhà';
+  if (v.indexOf('công an') !== -1) return 'Bị công an giữ xe';
+  if (v.indexOf('Đã bán xe') !== -1) return 'Đã bán xe';
+  if (v.indexOf('Mất xe') !== -1 || v.indexOf('Không thấy xe') !== -1) return 'Mất xe';
+  if (v.indexOf('Còn xe') !== -1 || v.indexOf('Xe đang ở nhà') !== -1) return 'Còn xe';
+  if (v.indexOf('Chưa biết') !== -1 || v.indexOf('Chưa kiểm tra') !== -1) return 'Chưa biết';
+  return v;
+}
+
+var MAP_VEHICLE_PRIORITY_SCORES = {
+  'Đã bán xe': -25,
+  'Mất xe': -12,
+  'Chưa biết': 0,
+  'Bị công an giữ xe': 0,
+  'Còn xe': 10,
+  'Thấy xe ở nhà': 50
+};
+
 function getMapInteractionBonus(customer) {
   const timNha = String(getObjectValueByAnyKey(customer, ['Trang_thai_tim_nha', 'trang_thai_tim_nha']) || '').trim();
   const hd = String(getObjectValueByAnyKey(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
   const doKho = String(getObjectValueByAnyKey(customer, ['Muc_do_kho', 'muc_do_kho']) || '').trim();
-  const xeStatus = String(getObjectValueByAnyKey(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe']) || '').trim();
+  const xeStatus = normalizeMapVehicleStatus(getObjectValueByAnyKey(customer, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe']));
   const hasAbility = ['Có khả năng', 'Hẹn Thanh Toán', 'Nhiều khả năng(Hẹn)'].indexOf(hd) !== -1;
   const cooperative = ['Dễ làm việc', 'Trung lập'].indexOf(doKho) !== -1;
   const loc = getMapLocationPriority(customer);
@@ -1459,10 +1482,7 @@ function getMapInteractionBonus(customer) {
   if (loc.sameTamTru) bonus += 4;
   if (timNha === 'Gặp khách hàng' && hasAbility) bonus += 8;
   if (timNha === 'Gặp người thân' && cooperative && hasAbility) bonus += 6;
-  if (xeStatus === 'Đã bán xe cho hợp đồng - xác nhận thấy xe ở nhà') bonus += 50;
-  else if (xeStatus === 'Đã bán xe cho hợp đồng') bonus += 10;
-  else if (xeStatus === 'Xe đang ở nhà') bonus += 4;
-  else if (xeStatus === 'Không thấy xe') bonus -= 2;
+  if (xeStatus && MAP_VEHICLE_PRIORITY_SCORES.hasOwnProperty(xeStatus)) bonus += MAP_VEHICLE_PRIORITY_SCORES[xeStatus];
   return bonus;
 }
 
