@@ -36,8 +36,15 @@
     map: null,
     mapLayer: null,
     userMarker: null,
-    countdownTimer: null
+    countdownTimer: null,
+    checkedTodayOpen: true,
+    checkedTodayStops: [],
+    history: { yesterday: createHistoryBucket(), dayBefore: createHistoryBucket() }
   };
+
+  function createHistoryBucket() {
+    return { open: false, loaded: false, loading: false, items: [], source: '', note: '', dateKey: '' };
+  }
 
   function normalizeMonthKey(value) {
     var text = String(value || '').trim();
@@ -157,6 +164,23 @@
     var x = dateOnly(d);
     return x.getTime() === t.getTime();
   }
+  function formatDateKey(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  }
+  function formatDateDisplay(d) {
+    return pad2(d.getDate()) + '/' + pad2(d.getMonth() + 1) + '/' + d.getFullYear();
+  }
+  function getHistoryDate(type) {
+    var d = dateOnly(new Date());
+    d.setDate(d.getDate() - (type === 'dayBefore' ? 2 : 1));
+    return d;
+  }
+  function normalizeContract(value) {
+    return String(value == null ? '' : value).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  }
+  function normalizeCustomerName(value) {
+    return String(value == null ? '' : value).trim().toLowerCase().replace(/\s+/g, ' ');
+  }
 
   function parseGpsCoord(raw) {
     if (!raw) return null;
@@ -168,6 +192,66 @@
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
     return { lat: lat, lng: lng };
+  }
+
+  function buildGpsExtraList(customer) {
+    var list = [];
+    for (var i = 1; i <= 5; i++) {
+      var field = 'GPS_' + i;
+      var raw = toText(getField(customer, [field]));
+      list.push({ index: i, field: field, label: 'GPS ' + i, raw: raw, coord: parseGpsCoord(raw) });
+    }
+    return list;
+  }
+
+  function ensureLocGpsExtra(loc, customer) {
+    if (!loc) return [];
+    if (!Array.isArray(loc.gpsExtra) || !loc.gpsExtra.length) {
+      loc.gpsExtra = customer ? buildGpsExtraList(customer) : buildGpsExtraList({});
+    }
+    return loc.gpsExtra;
+  }
+
+  function getLocExplicitCoord(loc) {
+    if (!loc) return null;
+    if (loc.gpsChinh) return loc.gpsChinh;
+    var extras = loc.gpsExtra || [];
+    for (var i = 0; i < extras.length; i++) {
+      if (extras[i] && extras[i].coord) return extras[i].coord;
+    }
+    return loc.gpsApNew || loc.gpsApOld || null;
+  }
+
+  // Thứ tự ưu tiên điểm đến: GPS chính -> GPS 1..5 -> GPS ấp mới/cũ -> ấp.
+  function getLocDestination(loc, hInfo) {
+    loc = loc || {};
+    if (loc.gpsChinh) return { coord: loc.gpsChinh, label: 'GPS chính', approx: false };
+    var extras = loc.gpsExtra || [];
+    for (var i = 0; i < extras.length; i++) {
+      if (extras[i] && extras[i].coord) return { coord: extras[i].coord, label: extras[i].label || ('GPS ' + (i + 1)), approx: false };
+    }
+    if (loc.gpsApNew) return { coord: loc.gpsApNew, label: 'GPS ấp mới', approx: false };
+    if (loc.gpsApOld) return { coord: loc.gpsApOld, label: 'GPS ấp cũ', approx: false };
+    if (hInfo && hInfo.coord) {
+      var label;
+      if (hInfo.approx) {
+        label = hInfo.approxCommuneCenter
+          ? (hInfo.noAp ? 'Chưa có ấp – trung tâm xã' : 'Ấp kế chưa GPS – trung tâm xã')
+          : 'Ấp kế chưa GPS';
+      } else {
+        label = 'GPS ấp';
+      }
+      return { coord: hInfo.coord, label: label, approx: true };
+    }
+    return { coord: null, label: 'Chưa có GPS', approx: false };
+  }
+
+  function applyStopDestinationFromLoc(stop) {
+    if (!stop) return;
+    var dest = getLocDestination(stop.loc || {}, stop.hamletInfo || null);
+    stop.coord = dest.coord;
+    stop.coordLabel = dest.label;
+    stop.coordApprox = !!dest.approx;
   }
 
   function haversineKm(a, b) {
@@ -384,9 +468,18 @@
       if (cbAppt) cbAppt.checked = state.includeUpcomingAppt;
       var byRow = {};
       state.allData.forEach(function (c, idx) { byRow[String(getCustomerRowIndex(c, idx + 2))] = c; });
+      ensureMissionLocationMaps();
       var restoredStops = saved.stops.map(function (s) {
         var fresh = byRow[String(s.rowIndex)];
-        if (fresh) s.customer = fresh;
+        if (fresh) {
+          s.customer = fresh;
+          var freshLoc = (state.locationByIndex || {})[s.rowIndex];
+          if (freshLoc) {
+            s.loc = freshLoc;
+            s.hamletInfo = (state.hamletInfos || {})[freshLoc.hamletKey] || s.hamletInfo;
+            applyStopDestinationFromLoc(s);
+          }
+        }
         s.plannedTime = s.plannedTimeMs ? new Date(s.plannedTimeMs) : null;
         if (s.checkedToday == null) s.checkedToday = false;
         if (s.score == null) s.score = 0;
@@ -475,6 +568,9 @@
   function loadMissionData(month) {
     state.selectedMonth = normalizeMonthKey(month || '');
     state.startTime = null;
+    state.hamletInfos = null;
+    state.locationByIndex = null;
+    resetMissionHistory();
     var badge = document.getElementById('missionMonthBadge');
     if (badge) badge.textContent = 'Kỳ: ' + formatMonthLabel(state.selectedMonth);
     var select = document.getElementById('missionMonthSelect');
@@ -655,7 +751,7 @@
         source: known && known.coord ? 'AP' : ''
       };
     }
-    return { apNew: apNewRaw, apOld: apOldRaw, xa: xaRaw, hamletKey: hamletKey, gpsChinh: parseGpsCoord(getField(customer, ['GPS_Chinh'])), gpsApNew: parseGpsCoord(getField(customer, ['GPS_AP_NEW'])), gpsApOld: parseGpsCoord(getField(customer, ['GPS_AP_OLD'])) };
+    return { apNew: apNewRaw, apOld: apOldRaw, xa: xaRaw, hamletKey: hamletKey, gpsChinh: parseGpsCoord(getField(customer, ['GPS_Chinh'])), gpsExtra: buildGpsExtraList(customer), gpsApNew: parseGpsCoord(getField(customer, ['GPS_AP_NEW'])), gpsApOld: parseGpsCoord(getField(customer, ['GPS_AP_OLD'])) };
   }
 
   function resolveHamletCoordinates(knownEntries, hamletInfos, locationByIndex) {
@@ -668,7 +764,7 @@
       Object.keys(locationByIndex).forEach(function (rowKey) {
         var loc = locationByIndex[rowKey];
         if (loc.hamletKey !== key) return;
-        var p = loc.gpsChinh || loc.gpsApNew || loc.gpsApOld;
+        var p = getLocExplicitCoord(loc);
         if (p) points.push(p);
       });
       if (points.length) {
@@ -693,7 +789,7 @@
       var loc = locationByIndex[rowKey];
       var info = hamletInfos[loc.hamletKey];
       var cn = info ? info.communeNorm : '';
-      var p = loc.gpsChinh || loc.gpsApNew || loc.gpsApOld;
+      var p = getLocExplicitCoord(loc);
       addCommunePoint(cn, p);
     });
 
@@ -716,7 +812,7 @@
           if (ref) return;
           var loc = locationByIndex[rowKey];
           if (loc.hamletKey === key) return;
-          var p = loc.gpsChinh || loc.gpsApNew || loc.gpsApOld;
+          var p = getLocExplicitCoord(loc);
           if (p) ref = p;
         });
       }
@@ -1279,6 +1375,8 @@
       locationByIndex[rowIndex] = buildCustomerLocationInfo(c, knownEntries, hamletInfos);
     });
     resolveHamletCoordinates(knownEntries, hamletInfos, locationByIndex);
+    state.hamletInfos = hamletInfos;
+    state.locationByIndex = locationByIndex;
 
     var context = buildCoverageContext();
     var grouped = {};
@@ -1299,22 +1397,9 @@
       var name = toText(getField(c, ['Ten_khach_hang'])) || 'Khách hàng';
       var noteText = toText(getField(c, ['Ghi_chu']));
 
-      var coord = loc.gpsChinh || loc.gpsApNew || loc.gpsApOld;
-      var coordLabel = '';
-      if (loc.gpsChinh) coordLabel = 'GPS chính';
-      else if (loc.gpsApNew) coordLabel = 'GPS ấp mới';
-      else if (loc.gpsApOld) coordLabel = 'GPS ấp cũ';
-      if (!coord && hInfo.coord) {
-        coord = hInfo.coord;
-        if (hInfo.approx) {
-          coordLabel = hInfo.approxCommuneCenter
-            ? (hInfo.noAp ? 'Chưa có ấp – trung tâm xã' : 'Ấp kế chưa GPS – trung tâm xã')
-            : 'Ấp kế chưa GPS';
-        } else {
-          coordLabel = 'GPS ấp';
-        }
-      }
-      if (!coord) coordLabel = 'Chưa có GPS';
+      var dest = getLocDestination(loc, hInfo);
+      var coord = dest.coord;
+      var coordLabel = dest.label;
 
       var appointment = parseDate(getField(c, ['Ngay_hen', 'NgayHen']));
       var appointmentDiffDays = appointment ? Math.round((dateOnly(appointment) - dateOnly(new Date())) / 86400000) : null;
@@ -1350,7 +1435,7 @@
         loc: loc,
         coord: coord,
         coordLabel: coordLabel,
-        coordApprox: !!(hInfo.approx && !loc.gpsChinh && !loc.gpsApNew && !loc.gpsApOld),
+        coordApprox: !!dest.approx,
         score: evalResult.score,
         routeScore: routeScore,
         evalResult: evalResult,
@@ -1575,94 +1660,174 @@
       : '');
   }
 
+  function findMissionStop(rowIndex) {
+    var target = Number(rowIndex);
+    var stop = (state.stops || []).find(function (s) { return Number(s.rowIndex) === target; });
+    if (stop) return stop;
+    stop = (state.checkedTodayStops || []).find(function (s) { return Number(s.rowIndex) === target; });
+    if (stop) return stop;
+    var found = null;
+    (state.allData || []).some(function (c, idx) {
+      if (Number(getCustomerRowIndex(c, idx + 2)) === target) { found = c; return true; }
+      return false;
+    });
+    if (found && hasCheckedToday(found)) {
+      var s = buildMissionStopFromCustomer(found, target);
+      s.checkedToday = true;
+      s.typeLabel = '✅ Đã check hôm nay';
+      s.colorClass = 'route-label-checked';
+      s.order = '';
+      s.plannedTime = null;
+      s.plannedText = 'Đã check';
+      s.hamletStopCount = 1;
+      return s;
+    }
+    return null;
+  }
+
   function getPhotoKey(customer, rowIndex) {
     var raw = toText(getField(customer, ['so_hd'])) || toText(getField(customer, ['CIF_CODE', 'CIF'])) ||
       toText(getField(customer, ['Ten_khach_hang'])) || ('row' + rowIndex);
     return encodeURIComponent(raw.toLowerCase());
   }
 
-  function readPhoto(customer, rowIndex) {
-    if (window.F88Photos && typeof window.F88Photos.get === 'function') {
-      return window.F88Photos.get(customer, rowIndex);
+  function readPhotos(customer, rowIndex) {
+    var list = [];
+    if (window.F88Photos && typeof window.F88Photos.getAll === 'function') {
+      list = window.F88Photos.getAll(customer, rowIndex) || [];
+    } else {
+      try {
+        var curRaw = localStorage.getItem(PHOTO_PREFIX + getPhotoKey(customer, rowIndex)) || '';
+        if (curRaw) {
+          if (curRaw.charAt(0) === '[') {
+            var arr = JSON.parse(curRaw);
+            list = Array.isArray(arr) ? arr : [];
+          } else {
+            list = [curRaw];
+          }
+        }
+      } catch (e) { list = []; }
     }
-    try { return localStorage.getItem(PHOTO_PREFIX + getPhotoKey(customer, rowIndex)) || ''; } catch (e) { return ''; }
-  }
-
-  function savePhoto(customer, rowIndex, dataUrl) {
-    if (window.F88Photos && typeof window.F88Photos.save === 'function') {
-      var ok = window.F88Photos.save(customer, rowIndex, dataUrl);
-      if (!ok) showToast('Không lưu được ảnh trên máy (bộ nhớ đầy).', 'danger');
-      return ok;
-    }
+    if (list.length) return list;
+    // Tương thích dữ liệu ảnh cũ lưu riêng ở trang nhiệm vụ (f88_mission_photo_).
     try {
-      localStorage.setItem(PHOTO_PREFIX + getPhotoKey(customer, rowIndex), dataUrl);
-      return true;
-    } catch (e) {
-      showToast('Không lưu được ảnh trên máy (bộ nhớ đầy).', 'danger');
-      return false;
-    }
+      var legacyRaw = localStorage.getItem(PHOTO_PREFIX + getPhotoKey(customer, rowIndex)) || '';
+      if (!legacyRaw) return [];
+      var legacyList;
+      if (legacyRaw.charAt(0) === '[') {
+        var parsed = JSON.parse(legacyRaw);
+        legacyList = Array.isArray(parsed) ? parsed.filter(Boolean) : [];
+      } else {
+        legacyList = [legacyRaw];
+      }
+      if (!legacyList.length) return [];
+      if (window.F88Photos && typeof window.F88Photos.addMany === 'function') {
+        var res = window.F88Photos.addMany(customer, rowIndex, legacyList);
+        if (res && res.ok) {
+          try { localStorage.removeItem(PHOTO_PREFIX + getPhotoKey(customer, rowIndex)); } catch (e) {}
+        }
+      }
+      return legacyList;
+    } catch (e2) { return []; }
   }
 
-  function compressImageFile(file, callback) {
-    if (window.F88Photos && typeof window.F88Photos.compressFile === 'function') {
-      window.F88Photos.compressFile(file, callback);
+  function readPhoto(customer, rowIndex) {
+    return readPhotos(customer, rowIndex)[0] || '';
+  }
+
+  function addPhotos(customer, rowIndex, dataUrls) {
+    if (window.F88Photos && typeof window.F88Photos.addMany === 'function') {
+      return window.F88Photos.addMany(customer, rowIndex, dataUrls);
+    }
+    var urls = Array.isArray(dataUrls) ? dataUrls : [dataUrls];
+    var ok = false;
+    try {
+      var existing = readPhotos(customer, rowIndex);
+      var next = existing.concat(urls.filter(Boolean));
+      localStorage.setItem(PHOTO_PREFIX + getPhotoKey(customer, rowIndex), JSON.stringify(next));
+      ok = true;
+    } catch (e) {}
+    return { ok: ok, added: ok ? urls.length : 0, total: ok ? (readPhotos(customer, rowIndex).length) : 0, limit: 12, skipped: 0, limitReached: false };
+  }
+
+  function compressImageFiles(files, callback) {
+    if (window.F88Photos && typeof window.F88Photos.compressFiles === 'function') {
+      window.F88Photos.compressFiles(files, callback);
       return;
     }
-    callback('');
+    callback([]);
   }
 
-  function updateMissionPhotoUi(rowIndex, hasPhoto, dataUrl) {
-    var img = document.getElementById('missionPhoto_' + rowIndex);
-    var empty = document.getElementById('missionPhotoEmpty_' + rowIndex);
-    if (img && empty) {
-      if (hasPhoto) {
-        img.src = dataUrl || readPhoto((state.stops || []).find(function (s) { return Number(s.rowIndex) === Number(rowIndex); })?.customer, rowIndex);
-        img.classList.remove('d-none');
-        empty.classList.add('d-none');
-      } else {
-        img.src = '';
-        img.classList.add('d-none');
-        empty.classList.remove('d-none');
-      }
-    }
-    var viewBtn = document.getElementById('missionPhotoView_' + rowIndex);
-    var delBtn = document.getElementById('missionPhotoDelete_' + rowIndex);
-    if (viewBtn) viewBtn.classList.toggle('d-none', !hasPhoto);
-    if (delBtn) delBtn.classList.toggle('d-none', !hasPhoto);
+  function renderMissionPhotoBlockHtml(c, rowIndex) {
+    var photos = readPhotos(c, rowIndex);
+    if (!photos.length) return '<div class="route-photo-empty">Chưa có ảnh nhận diện</div>';
+    return '<div class="route-photo-grid">' + photos.map(function (url, i) {
+      return '<div class="route-photo-thumb-wrap">' +
+        '<img class="route-photo-thumb" src="' + escapeHtml(url) + '" alt="Ảnh ' + (i + 1) + '" onclick="openMissionPhotoModal(' + rowIndex + ', ' + i + ')" />' +
+        '<button type="button" class="route-photo-del" title="Xóa ảnh này" onclick="event.stopPropagation(); deleteMissionPhotoAt(' + rowIndex + ', ' + i + ')">✕</button>' +
+        '</div>';
+    }).join('') + '</div>';
   }
 
   function handleMissionPhotoUpload(rowIndex, inputEl) {
-    var file = inputEl && inputEl.files && inputEl.files[0];
-    if (!file) return;
-    var stop = (state.stops || []).find(function (s) { return Number(s.rowIndex) === Number(rowIndex); });
-    if (!stop) return;
-    compressImageFile(file, function (dataUrl) {
-      if (!dataUrl) { showToast('Không đọc được ảnh.', 'danger'); return; }
-      if (!savePhoto(stop.customer, rowIndex, dataUrl)) return;
-      updateMissionPhotoUi(rowIndex, true, dataUrl);
-      showToast('Đã lưu ảnh nhận diện trên máy này.', 'success');
-    });
+    var files = inputEl && inputEl.files ? Array.prototype.slice.call(inputEl.files) : [];
+    if (!files.length) return;
+    var stop = findMissionStop(rowIndex);
     inputEl.value = '';
+    if (!stop) return;
+    compressImageFiles(files, function (urls) {
+      var valid = (urls || []).filter(Boolean);
+      if (!valid.length) { showToast('Không đọc được ảnh.', 'danger'); return; }
+      var res = addPhotos(stop.customer, rowIndex, valid);
+      if (!res || res.added <= 0) {
+        if (res && res.limitReached) showToast('Đã đủ tối đa ' + res.limit + ' ảnh cho khách này.', 'warning');
+        else showToast('Không lưu được ảnh trên máy (bộ nhớ đầy).', 'danger');
+        return;
+      }
+      renderMissionList();
+      var msg = 'Đã lưu ' + res.added + ' ảnh (tổng ' + res.total + '/' + res.limit + ').';
+      if (res.skipped > 0) msg += ' Bỏ qua ' + res.skipped + ' ảnh vì vượt giới hạn.';
+      showToast(msg, res.skipped > 0 ? 'warning' : 'success');
+    });
   }
 
-  function openMissionPhotoModal(rowIndex) {
-    var stop = (state.stops || []).find(function (s) { return Number(s.rowIndex) === Number(rowIndex); });
+  function openMissionPhotoModal(rowIndex, startIndex) {
+    var stop = findMissionStop(rowIndex);
     if (!stop) return;
     if (window.F88Photos && typeof window.F88Photos.openModal === 'function') {
-      if (!window.F88Photos.openModal(stop.customer, rowIndex)) showToast('Khách chưa có ảnh.', 'warning');
+      if (!window.F88Photos.openModal(stop.customer, rowIndex, startIndex || 0)) showToast('Khách chưa có ảnh.', 'warning');
     }
   }
 
-  function deleteMissionPhoto(rowIndex) {
-    var stop = (state.stops || []).find(function (s) { return Number(s.rowIndex) === Number(rowIndex); });
+  function deleteMissionPhotoAt(rowIndex, index) {
+    var stop = findMissionStop(rowIndex);
     if (!stop) return;
-    if (!window.confirm('Xóa ảnh nhận diện khách này trên máy?')) return;
+    if (!window.confirm('Xóa ảnh này của khách "' + stop.name + '" trên máy?')) return;
+    if (window.F88Photos && typeof window.F88Photos.removeAt === 'function') {
+      window.F88Photos.removeAt(stop.customer, rowIndex, index);
+      try { localStorage.removeItem(PHOTO_PREFIX + getPhotoKey(stop.customer, rowIndex)); } catch (e) {}
+    } else {
+      var list = readPhotos(stop.customer, rowIndex);
+      list.splice(Number(index), 1);
+      try { localStorage.setItem(PHOTO_PREFIX + getPhotoKey(stop.customer, rowIndex), JSON.stringify(list)); } catch (e) {}
+    }
+    renderMissionList();
+    showToast('Đã xóa ảnh khách.', 'info');
+  }
+
+  function deleteMissionPhoto(rowIndex) {
+    var stop = findMissionStop(rowIndex);
+    if (!stop) return;
+    var photos = readPhotos(stop.customer, rowIndex);
+    if (photos.length > 1 && !window.confirm('Xóa tất cả ' + photos.length + ' ảnh của khách "' + stop.name + '" trên máy?')) return;
+    if (photos.length <= 1 && !window.confirm('Xóa ảnh nhận diện khách này trên máy?')) return;
     if (window.F88Photos && typeof window.F88Photos.remove === 'function') {
       window.F88Photos.remove(stop.customer, rowIndex);
     } else {
       try { localStorage.removeItem(PHOTO_PREFIX + getPhotoKey(stop.customer, rowIndex)); } catch (e) {}
     }
-    updateMissionPhotoUi(rowIndex, false);
+    try { localStorage.removeItem(PHOTO_PREFIX + getPhotoKey(stop.customer, rowIndex)); } catch (e) {}
+    renderMissionList();
     showToast('Đã xóa ảnh khách.', 'info');
   }
 
@@ -1734,6 +1899,7 @@
       'route-label-appt': '#dc3545',
       'route-label-upcoming': '#6f42c1',
       'route-label-checked': '#6c757d',
+      'route-label-manual': '#475569',
       'route-label-0': '#0d6efd',
       'route-label-1': '#198754',
       'route-label-2': '#fd7e14'
@@ -1746,6 +1912,10 @@
     if (!stop) return null;
     var loc = stop.loc || {};
     if (loc.gpsChinh) return { coord: loc.gpsChinh, label: 'GPS chính' };
+    var extras = loc.gpsExtra || [];
+    for (var i = 0; i < extras.length; i++) {
+      if (extras[i] && extras[i].coord) return { coord: extras[i].coord, label: extras[i].label || ('GPS ' + (i + 1)) };
+    }
     if (loc.gpsApNew) return { coord: loc.gpsApNew, label: 'GPS ấp mới' };
     if (loc.gpsApOld) return { coord: loc.gpsApOld, label: 'GPS ấp cũ' };
     if (stop.coord) return { coord: stop.coord, label: stop.coordLabel || 'GPS ấp' };
@@ -1803,8 +1973,8 @@
 
   function saveMissionApField(rowIndex, type) {
     var target = Number(rowIndex);
-    var stop = (state.stops || []).find(function (s) { return Number(s.rowIndex) === target; });
-    var customer = stop ? stop.customer : (state.allData || []).find(function (c) { return getCustomerRowIndex(c, 0) === target; });
+    var stop = findMissionStop(target);
+    var customer = stop ? stop.customer : (state.allData || []).find(function (c, idx) { return Number(getCustomerRowIndex(c, idx + 2)) === target; });
     if (!customer) return;
     var suffix = type === 'old' ? 'Old' : 'New';
     var addrEl = document.getElementById('missionAp' + suffix + 'Addr_' + target);
@@ -1823,17 +1993,22 @@
     if (stop) {
       if (type === 'old') { stop.loc.apOld = addrVal; stop.loc.gpsApOld = parseGpsCoord(gpsVal); }
       else { stop.loc.apNew = addrVal; stop.loc.gpsApNew = parseGpsCoord(gpsVal); }
+      applyStopDestinationFromLoc(stop);
+      if (state.locationByIndex) state.locationByIndex[target] = stop.loc;
     }
     var payload = { rowIndex: target, monthTab: state.selectedMonth, data: patch };
     window.F88_API.post('updateCustomer', payload).then(function () {
       writeMissionCache();
-      saveMissionRoute();
+      if (state.routeBuilt) saveMissionRoute();
       showToast('Đã lưu GPS ấp ' + (type === 'old' ? 'cũ' : 'mới') + '.', 'success');
       renderMissionList();
+      renderMissionMap();
     }).catch(function (error) {
       console.error(error);
       if (window.F88Offline && typeof window.F88Offline.isNetworkError === 'function' && window.F88Offline.isNetworkError(error)) {
         window.F88Offline.enqueue({ kind: 'updateCustomer', payload: payload });
+        renderMissionList();
+        renderMissionMap();
         showToast('Mất mạng: đã lưu GPS ấp trên máy, sẽ đồng bộ sau.', 'warning');
         return;
       }
@@ -1841,157 +2016,588 @@
     });
   }
 
+  function buildMissionGpsPanel(rowIndex, customer, loc) {
+    var extras = ensureLocGpsExtra(loc, customer);
+    var rows = extras.map(function (g) {
+      var val = g.raw || '';
+      return '<div class="mission-gps-row">' +
+        '<span class="gps-label">' + escapeHtml(g.label) + '</span>' +
+        '<input id="missionGpsExtra_' + rowIndex + '_' + g.index + '" class="form-control form-control-sm" value="' + escapeHtml(val) + '" placeholder="Lat, Lng" onclick="event.stopPropagation()" />' +
+        '<button type="button" class="btn btn-sm btn-outline-primary" title="Lấy GPS hiện tại" onclick="captureMissionExtraGps(' + rowIndex + ', ' + g.index + ')">📍</button>' +
+        '<button type="button" class="btn btn-sm btn-success" onclick="saveMissionExtraGps(' + rowIndex + ', ' + g.index + ')">Lưu</button>' +
+        '</div>';
+    }).join('');
+    return '<div class="small fw-bold text-primary mb-1">🛰️ GPS 1 – 5 (chỉ lưu điểm, không check)</div>' +
+      '<div class="small text-secondary mb-2">Khi chưa có GPS chính, điểm đến tuyến sẽ lấy lần lượt GPS 1 → GPS 5, sau đó mới tới GPS ấp. Các điểm GPS 1–5 hiện thêm trên bản đồ.</div>' +
+      rows;
+  }
+
+  function captureMissionExtraGps(rowIndex, extraIdx) {
+    var target = Number(rowIndex);
+    var idx = Number(extraIdx);
+    if (!navigator.geolocation) { showToast('Trình duyệt không hỗ trợ định vị GPS.', 'danger'); return; }
+    showToast('Đang lấy GPS hiện tại...', 'primary');
+    navigator.geolocation.getCurrentPosition(function (pos) {
+      var gps = pos.coords.latitude.toFixed(6) + ', ' + pos.coords.longitude.toFixed(6);
+      var input = document.getElementById('missionGpsExtra_' + target + '_' + idx);
+      if (input) input.value = gps;
+      showToast('Đã lấy GPS ' + idx + ': ' + gps + ' (bấm Lưu để lưu điểm).', 'success');
+    }, function () {
+      showToast('Không lấy được GPS hiện tại.', 'danger');
+    }, { enableHighAccuracy: true, timeout: 12000 });
+  }
+
+  function saveMissionExtraGps(rowIndex, extraIdx) {
+    var target = Number(rowIndex);
+    var idx = Number(extraIdx);
+    if (!(idx >= 1 && idx <= 5)) return;
+    var field = 'GPS_' + idx;
+    var input = document.getElementById('missionGpsExtra_' + target + '_' + idx);
+    var value = input ? input.value.trim() : '';
+    if (value && !parseGpsCoord(value)) {
+      showToast('Tọa độ GPS ' + idx + ' không hợp lệ (cần dạng Lat, Lng).', 'danger');
+      return;
+    }
+    var stop = findMissionStop(target);
+    var customer = stop ? stop.customer : (state.allData || []).find(function (c, idx) { return Number(getCustomerRowIndex(c, idx + 2)) === target; });
+    if (!customer) { showToast('Không tìm thấy khách để lưu GPS.', 'danger'); return; }
+    var oldValue = toText(getField(customer, [field]));
+    customer[field] = value;
+    var loc = stop ? stop.loc : null;
+    if (loc) {
+      var extras = ensureLocGpsExtra(loc, customer);
+      extras[idx - 1] = { index: idx, field: field, label: 'GPS ' + idx, raw: value, coord: parseGpsCoord(value) };
+      loc.gpsExtra = extras;
+      applyStopDestinationFromLoc(stop);
+      if (state.locationByIndex) state.locationByIndex[target] = loc;
+    }
+    function refreshAfterSave() {
+      writeMissionCache();
+      if (state.routeBuilt) saveMissionRoute();
+      renderMissionList();
+      renderMissionMap();
+    }
+    var payload = { rowIndex: target, monthTab: state.selectedMonth, data: {} };
+    payload.data[field] = value;
+    window.F88_API.post('updateCustomer', payload).then(function () {
+      refreshAfterSave();
+      showToast('Đã lưu ' + field + ' (không check).', 'success');
+    }).catch(function (error) {
+      console.error(error);
+      if (window.F88Offline && typeof window.F88Offline.isNetworkError === 'function' && window.F88Offline.isNetworkError(error)) {
+        refreshAfterSave();
+        window.F88Offline.enqueue({ kind: 'updateCustomer', payload: payload });
+        showToast('Mất mạng: đã lưu ' + field + ' trên máy, sẽ đồng bộ sau.', 'warning');
+        return;
+      }
+      customer[field] = oldValue;
+      if (loc) {
+        var ex = ensureLocGpsExtra(loc, customer);
+        ex[idx - 1] = { index: idx, field: field, label: 'GPS ' + idx, raw: oldValue, coord: parseGpsCoord(oldValue) };
+        loc.gpsExtra = ex;
+        applyStopDestinationFromLoc(stop);
+      }
+      renderMissionList();
+      renderMissionMap();
+      showToast('Không lưu được ' + field + '.', 'danger');
+    });
+  }
+
   function openMissionApPanelFromMap(rowIndex) {
     var target = Number(rowIndex);
     if (!target) return;
     if (state.map && typeof state.map.closePopup === 'function') state.map.closePopup();
+    var inRoute = (state.stops || []).some(function (s) { return Number(s.rowIndex) === target; });
+    if (!inRoute) state.checkedTodayOpen = true;
     state.expandedRow = target;
     renderMissionList();
     var panel = document.getElementById('missionApPanel_' + target);
     if (panel) panel.classList.remove('d-none');
-    var item = document.querySelector('#missionList .route-item[data-row="' + target + '"]');
+    var item = document.querySelector('.route-item[data-row="' + target + '"]');
     if (item && typeof item.scrollIntoView === 'function') item.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function getCheckedTodayStops() {
+    var result = [];
+    var seen = {};
+    (state.stops || []).forEach(function (s) {
+      if (!s.checkedToday) return;
+      var key = Number(s.rowIndex);
+      if (seen[key]) return;
+      seen[key] = true;
+      s.typeLabel = '✅ Đã check hôm nay';
+      s.colorClass = 'route-label-checked';
+      s.order = '';
+      s.plannedTime = null;
+      s.plannedText = 'Đã check';
+      s.hamletStopCount = 1;
+      if (s.loc) ensureLocGpsExtra(s.loc, s.customer);
+      result.push(s);
+    });
+    var context = buildCoverageContext();
+    (state.allData || []).forEach(function (c, idx) {
+      var rowIndex = getCustomerRowIndex(c, idx + 2);
+      if (seen[rowIndex]) return;
+      if (!hasCheckedToday(c)) return;
+      seen[rowIndex] = true;
+      var stop = buildMissionStopFromCustomer(c, rowIndex, context);
+      stop.checkedToday = true;
+      stop.typeLabel = '✅ Đã check hôm nay';
+      stop.colorClass = 'route-label-checked';
+      stop.order = '';
+      stop.plannedTime = null;
+      stop.plannedText = 'Đã check';
+      stop.hamletStopCount = 1;
+      result.push(stop);
+    });
+    return result;
+  }
+
+  function renderMissionStopCard(stop, inCheckedRegion) {
+    var c = stop.customer;
+    var rowIndex = stop.rowIndex;
+    var isOpen = Number(state.expandedRow) === Number(rowIndex);
+    var loc = stop.loc || {};
+    var photos = readPhotos(c, rowIndex);
+    var photo = photos[0] || '';
+    var checkInfo = getCustomerCheckTypeInfo(c);
+    if (stop.checkCount > checkInfo.total) checkInfo.total = stop.checkCount;
+    var isChecked = !!stop.checkedToday;
+    var gpsChinhText = loc.gpsChinh ? (loc.gpsChinh.lat.toFixed(6) + ', ' + loc.gpsChinh.lng.toFixed(6)) : '---';
+    var gpsNewText = loc.gpsApNew ? (loc.gpsApNew.lat.toFixed(6) + ', ' + loc.gpsApNew.lng.toFixed(6)) : '---';
+    var gpsOldText = loc.gpsApOld ? (loc.gpsApOld.lat.toFixed(6) + ', ' + loc.gpsApOld.lng.toFixed(6)) : '---';
+    var gpsExtras = loc.gpsExtra && loc.gpsExtra.length ? loc.gpsExtra : buildGpsExtraList(c);
+    var gpsExtraLine = gpsExtras.map(function (g) {
+      return '<b>' + escapeHtml(g.label) + ':</b> ' + (g.coord ? (g.coord.lat.toFixed(6) + ', ' + g.coord.lng.toFixed(6)) : '---');
+    }).join(' • ');
+    var destText = stop.coord ? (stop.coord.lat.toFixed(6) + ', ' + stop.coord.lng.toFixed(6)) : 'Chưa có tọa độ';
+    var apNewShort = loc.apNew || '---';
+    var apOldShort = loc.apOld || '---';
+    var shortAddress = 'Mới: ' + apNewShort + ' • Cũ: ' + apOldShort + (loc.xa ? ' • ' + loc.xa : '');
+    var noteText = stop.noteText || toText(getField(c, ['Ghi_chu']));
+    var sameHamletBadge = (!inCheckedRegion && stop.hamletStopCount > 1)
+      ? '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle" title="Cùng ấp: ' + escapeHtml(shortAddress) + '">🏘️ Cùng ấp</span>'
+      : '';
+    var nav = getMissionNavigation(stop);
+    var dirUrl = buildNavigationUrl(stop);
+    var phone = toText(getField(c, ['sdt']));
+    var debt = parseMoney(getField(c, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no']));
+    var totalRec = parseMoney(getField(c, ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)']));
+    var ratio = (debt + totalRec) > 0 ? Math.round((totalRec / (debt + totalRec)) * 1000) / 10 : null;
+    var paidPeriodsRaw = toText(getField(c, ['So_ky_da_dong']));
+    var paidPeriodsText = paidPeriodsRaw === '' ? '—' : paidPeriodsRaw + ' kỳ';
+    var dueDaysRaw = toText(getField(c, ['Ngay_qua_han', 'Ngay_qua_han_Adjust']));
+    var bucket = toText(getField(c, ['Bucket_hien_tai', 'Bucket_phan_bo (2)', 'Bucket_goc', 'Bucket_phan_bo', 'Bucket']));
+    var noteCase = toText(getField(c, ['Note_case', 'Note case']));
+    var nguon = toText(getField(c, ['Nguon', 'Nguồn']));
+    var lyDoKho = toText(getField(c, ['Ly_do_kho', 'Lý do khó', 'LyDoKho']));
+    var xeStatus = (window.F88Priority && window.F88Priority.normalizeVehicle)
+      ? window.F88Priority.normalizeVehicle(getField(c, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe']))
+      : toText(getField(c, ['Tinh_trang_xe']));
+    var cif = toText(getField(c, ['CIF_CODE', 'CIF']));
+    var contactName = toText(getField(c, ['Nguoi_lien_he']));
+    var metricsLine = '<div class="small text-secondary mb-1">' +
+      '<b>💰 Dư nợ gốc:</b> ' + (debt > 0 ? escapeHtml(formatMoney(debt)) : '---') +
+      ' • <b>💼 Lũy kế thu:</b> ' + (totalRec > 0 ? escapeHtml(formatMoney(totalRec)) : '---') + (ratio !== null ? ' (' + ratio + '%)' : '') +
+      ' • <b>📅 Số kỳ:</b> ' + escapeHtml(paidPeriodsText) +
+      ' • <b>⏳ Quá hạn:</b> ' + (dueDaysRaw ? escapeHtml(dueDaysRaw) + ' ngày' : '---') +
+      (bucket ? ' • <b>📦 Bucket:</b> ' + escapeHtml(bucket) : '') +
+      '</div>';
+    var profileLine = '<div class="small text-secondary mb-1">' +
+      (noteCase ? '<b>🏷️ Note case:</b> ' + escapeHtml(noteCase) + ' • ' : '') +
+      (xeStatus ? '<b>🚗 Xe:</b> ' + escapeHtml(xeStatus) + ' • ' : '') +
+      (lyDoKho ? '<b>🚧 Lý do khó:</b> ' + escapeHtml(lyDoKho) + ' • ' : '') +
+      (nguon ? '<b>🔖 Nguồn:</b> ' + escapeHtml(nguon) + ' • ' : '') +
+      (cif ? '<b>🆔 CIF:</b> ' + escapeHtml(cif) + ' • ' : '') +
+      (contactName ? '<b>👤 Liên hệ:</b> ' + escapeHtml(contactName) : '') +
+      '</div>';
+    var maxPhotos = (window.F88Photos && window.F88Photos.MAX_PHOTOS) || 12;
+    return '' +
+      '<div class="route-item' + (isOpen ? ' is-open' : '') + (isChecked ? ' route-item-checked' : '') + '" data-row="' + rowIndex + '" onclick="toggleMissionCustomer(' + rowIndex + ')">' +
+        '<div class="d-flex align-items-center gap-2">' +
+          (inCheckedRegion ? '' : '<span class="route-drag-handle" title="Kéo lên/xuống để sắp xếp" onclick="event.stopPropagation()" onpointerdown="onMissionDragStart(event, ' + rowIndex + ')" onpointermove="onMissionDragMove(event)" onpointerup="onMissionDragEnd(event)" onpointercancel="onMissionDragEnd(event)">⋮⋮</span>') +
+          '<span class="route-label ' + stop.colorClass + '">' + escapeHtml(stop.typeLabel) + '</span>' +
+          '<span class="fw-bold text-primary">' + ((isChecked && !stop.order) ? '✓' : '#' + stop.order) + '</span>' +
+          '<div class="flex-grow-1 min-w-0">' +
+            '<div class="d-flex align-items-center gap-1 flex-wrap">' +
+              '<span class="fw-bold text-primary text-truncate">' + escapeHtml(stop.name) + '</span>' +
+              (isChecked ? '<span class="badge bg-success text-white">✅ Đã check</span>' : '') +
+              sameHamletBadge +
+              (photos.length ? '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" title="Mở ảnh khách" onclick="event.stopPropagation(); openMissionPhotoModal(' + rowIndex + ', 0)">📷 ' + photos.length + '</button>' : '') +
+            '</div>' +
+            '<div class="small text-secondary text-truncate route-address-line" title="' + escapeHtml(shortAddress) + '">📍 ' + escapeHtml(shortAddress) + '</div>' +
+            '<div class="small text-secondary d-flex gap-1 align-items-center flex-wrap">' +
+              '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + checkInfo.total + ' lần check</span>' +
+              (checkInfo.hasAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
+              (checkInfo.hasGps ? '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">📍 GPS thật</span>' : '') +
+              ((!checkInfo.hasAo && !checkInfo.hasGps && checkInfo.total > 0) ? '<span class="badge bg-light text-dark border">❔ Chưa rõ ảo/thật</span>' : '') +
+              (noteText ? '<span class="text-truncate" style="max-width:240px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
+            '</div>' +
+          '</div>' +
+          '<span class="route-time">' + (isChecked ? '✅ ' : '⏰ ') + escapeHtml(stop.plannedText) + '</span>' +
+          (inCheckedRegion ? '' : '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-1" title="Xóa khách khỏi lộ trình" onclick="event.stopPropagation(); removeMissionStop(' + rowIndex + ')">🗑</button>') +
+          '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" onclick="event.stopPropagation(); toggleMissionCustomer(' + rowIndex + ')">' + (isOpen ? 'Đóng' : 'Mở') + '</button>' +
+          '<span class="priority-chevron text-muted small">' + (isOpen ? '▴' : '▾') + '</span>' +
+        '</div>' +
+        '<div class="route-detail mt-2 ' + (isOpen ? '' : 'd-none') + '" onclick="event.stopPropagation()">' +
+          '<div class="row g-2">' +
+            '<div class="col-12 col-md-4">' +
+              renderMissionPhotoBlockHtml(c, rowIndex) +
+              '<div class="d-flex gap-1 mt-1 flex-wrap">' +
+                '<label class="btn btn-sm btn-outline-secondary mb-0" onclick="event.stopPropagation()">📷 Thêm ảnh<input type="file" accept="image/*" multiple class="d-none" onchange="handleMissionPhotoUpload(' + rowIndex + ', this)" /></label>' +
+                (photos.length ? '<button type="button" class="btn btn-sm btn-outline-primary" onclick="openMissionPhotoModal(' + rowIndex + ', 0)">🔍 Xem ảnh (' + photos.length + ')</button>' : '') +
+                (photos.length ? '<button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteMissionPhoto(' + rowIndex + ')">🗑️ Xóa tất cả</button>' : '') +
+              '</div>' +
+              '<div class="small text-secondary mt-1">Tối đa ' + maxPhotos + ' ảnh/khách (lưu trên máy này).</div>' +
+              '<div class="mt-1"><a class="btn btn-sm btn-outline-primary w-100" href="' + dirUrl + '" target="_blank" rel="noopener">🧭 Điều hướng ưu tiên' + (nav && nav.label ? ' (' + escapeHtml(nav.label) + ')' : '') + '</a></div>' +
+            '</div>' +
+            '<div class="col-12 col-md-8">' +
+              '<div class="small mb-1"><b>🏠 Ấp mới:</b> ' + escapeHtml(loc.apNew || '---') + ' • <b>Ấp cũ:</b> ' + escapeHtml(loc.apOld || '---') + '</div>' +
+              '<div class="small mb-1"><b>📍 Xã/Thường trú:</b> ' + escapeHtml(loc.xa || '---') + ' • <b>📞 SĐT:</b> ' + escapeHtml(phone || '---') + '</div>' +
+              '<div class="route-gps-line mb-1"><b>🛰️ GPS chính:</b> ' + escapeHtml(gpsChinhText) + ' • <b>GPS ấp mới:</b> ' + escapeHtml(gpsNewText) + ' • <b>GPS ấp cũ:</b> ' + escapeHtml(gpsOldText) + '</div>' +
+              '<div class="route-gps-line mb-1"><b>🛰️ GPS 1–5:</b> ' + gpsExtraLine + '</div>' +
+              '<div class="route-gps-line mb-1"><b>🧭 Điểm đến tuyến:</b> ' + escapeHtml(destText) +
+                ' <span class="badge ' + (stop.coordApprox ? 'bg-warning text-dark' : 'bg-success-subtle text-success-emphasis border border-success-subtle') + '">' + escapeHtml(stop.coordLabel || 'Chưa có GPS') + '</span>' +
+                (stop.hamletInfo && stop.hamletInfo.approx
+                  ? (stop.hamletInfo.approxCommuneCenter
+                      ? ' <span class="small text-warning-emphasis">trung tâm xã' + (stop.hamletInfo.commune ? ' ' + escapeHtml(stop.hamletInfo.commune) : '') + '</span>'
+                      : ' <span class="small text-warning-emphasis">gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') + (stop.hamletInfo.approxSameCommune ? ' (cùng xã)' : '') + '</span>')
+                  : '') +
+              '</div>' +
+              metricsLine +
+              (noteText ? '<div class="small mb-1 text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '') +
+              profileLine +
+              '<div class="small text-secondary mb-2">⭐ Điểm ưu tiên: <b>' + stop.score + '</b> • Điểm tuyến (gồm số lần check): <b>' + (stop.routeScore != null ? stop.routeScore : stop.score) + '</b> • Check trong kỳ: <b>' + checkInfo.total + ' lần</b>' + (checkInfo.typeText ? ' (' + escapeHtml(checkInfo.typeText) + ')' : '') + ' • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
+                (stop.appointmentUpcoming && stop.appointmentDateText ? ' • <span class="text-warning-emphasis fw-bold">📅 Check trước hẹn ' + escapeHtml(stop.appointmentDateText) + '</span>' : '') + '</div>' +
+              '<div class="d-flex gap-1 flex-wrap mb-2">' +
+                '<button type="button" class="btn btn-sm fw-bold text-white" style="background-color:#6f42c1;" onclick="performMissionCheck(' + rowIndex + ', \'AO\')">🛡️ Check Ảo</button>' +
+                '<button type="button" class="btn btn-sm btn-success fw-bold" onclick="performMissionCheck(' + rowIndex + ', \'GPS\')">📍 Check GPS</button>' +
+                '<button type="button" class="btn btn-sm btn-outline-warning fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'ap\')">🛰️ Lấy lại GPS ấp</button>' +
+                '<button type="button" class="btn btn-sm btn-outline-primary fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'gps\')">🛰️ GPS 1–5</button>' +
+                '<button type="button" class="btn btn-sm btn-outline-secondary fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'classify\')">🏷️ Phân loại</button>' +
+                (!inCheckedRegion ? '<button type="button" class="btn btn-sm btn-outline-danger fw-bold" onclick="removeMissionStop(' + rowIndex + ')">🗑 Xóa khỏi lộ trình</button>' : '') +
+                (phone ? '<a class="btn btn-sm btn-outline-success" href="tel:' + escapeHtml(phone.replace(/[^\d+]/g, '')) + '">📞 Gọi</a>' : '') +
+              '</div>' +
+              '<div id="missionApPanel_' + rowIndex + '" class="d-none mb-2 p-2 bg-light border rounded" onclick="event.stopPropagation()">' +
+                buildMissionApPanel(rowIndex, c, loc) +
+              '</div>' +
+              '<div id="missionGpsPanel_' + rowIndex + '" class="d-none mb-2 p-2 bg-light border rounded" onclick="event.stopPropagation()">' +
+                buildMissionGpsPanel(rowIndex, c, loc) +
+              '</div>' +
+              '<div id="missionClassifyPanel_' + rowIndex + '" class="d-none mb-2 p-2 bg-light border rounded" onclick="event.stopPropagation()">' +
+                '<div class="small fw-bold text-secondary mb-1">🏷️ Phân loại khách hàng (chọn để cập nhật):</div>' +
+                '<div class="row g-2">' + buildMissionClassifySelects(c, rowIndex) + '</div>' +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+      '</div>';
   }
 
   function renderMissionList() {
     var listEl = document.getElementById('missionList');
-    if (!listEl) return;
+    var checkedEl = document.getElementById('missionCheckedTodayList');
     var stops = state.stops || [];
-    setText('missionListCount', String(stops.length));
-    if (!stops.length) {
-      listEl.innerHTML = state.routeBuilt
-        ? '<div class="text-center text-muted py-4">Không có khách phù hợp cho tuyến hôm nay (có thể tất cả đã check hôm nay hoặc đã tất toán).</div>'
-        : '<div class="text-center text-muted py-4">Chưa có tuyến. Chọn thiết lập bên trên rồi bấm <b>🚀 Lập tuyến</b> để bắt đầu.</div>';
+    var activeStops = stops.filter(function (s) { return !s.checkedToday; });
+    var checkedStops = getCheckedTodayStops();
+    state.checkedTodayStops = checkedStops;
+    setText('missionListCount', String(activeStops.length));
+    setText('missionCheckedTodayCount', String(checkedStops.length));
+    if (listEl) {
+      if (!activeStops.length) {
+        listEl.innerHTML = state.routeBuilt
+          ? '<div class="text-center text-muted py-4">Không còn khách trong tuyến (tất cả đã check hôm nay hoặc đã tất toán).</div>'
+          : '<div class="text-center text-muted py-4">Chưa có tuyến. Chọn thiết lập bên trên rồi bấm <b>🚀 Lập tuyến</b> để bắt đầu.</div>';
+      } else {
+        listEl.innerHTML = activeStops.map(function (stop) {
+          return renderMissionStopCard(stop, false);
+        }).join('');
+      }
+    }
+    if (checkedEl) {
+      checkedEl.innerHTML = checkedStops.length
+        ? checkedStops.map(function (stop) { return renderMissionStopCard(stop, true); }).join('')
+        : '<div class="small text-muted py-2">Chưa có khách nào check hôm nay.</div>';
+      checkedEl.classList.toggle('d-none', !state.checkedTodayOpen);
+    }
+    var toggleBtn = document.getElementById('missionCheckedTodayToggleBtn');
+    if (toggleBtn) toggleBtn.textContent = state.checkedTodayOpen ? '▴ Thu gọn' : '▾ Mở danh sách';
+  }
+
+  function toggleMissionCheckedToday() {
+    state.checkedTodayOpen = !state.checkedTodayOpen;
+    var el = document.getElementById('missionCheckedTodayList');
+    if (el) el.classList.toggle('d-none', !state.checkedTodayOpen);
+    var btn = document.getElementById('missionCheckedTodayToggleBtn');
+    if (btn) btn.textContent = state.checkedTodayOpen ? '▴ Thu gọn' : '▾ Mở danh sách';
+  }
+
+  var HISTORY_TYPE_LABEL = { yesterday: 'hôm qua', dayBefore: 'hôm kia' };
+
+  function resetMissionHistory() {
+    state.history = { yesterday: createHistoryBucket(), dayBefore: createHistoryBucket() };
+    renderMissionHistorySections();
+  }
+
+  function renderMissionHistorySections() {
+    ['yesterday', 'dayBefore'].forEach(function (type) {
+      var h = state.history && state.history[type];
+      if (!h) return;
+      var prefix = type === 'yesterday' ? 'missionYesterday' : 'missionDayBefore';
+      var baseLabel = type === 'yesterday' ? 'Khách check hôm qua' : 'Khách check hôm kia';
+      var dateText = formatDateDisplay(getHistoryDate(type));
+      var labelEl = document.getElementById(prefix + 'Label');
+      var metaEl = document.getElementById(prefix + 'Meta');
+      var bodyEl = document.getElementById(prefix + 'Body');
+      var btnEl = document.getElementById(prefix + 'ToggleBtn');
+      if (labelEl) labelEl.textContent = (h.open ? '▴ ' : '▾ ') + baseLabel + ' (' + dateText + ')';
+      if (metaEl) {
+        if (h.loading) metaEl.textContent = 'Đang tải...';
+        else if (h.loaded) metaEl.textContent = h.items.length + ' khách' + (h.source === 'local' ? ' • dữ liệu kỳ' : '');
+        else metaEl.textContent = 'Bấm để tải';
+      }
+      if (btnEl) btnEl.disabled = !!h.loading;
+      if (!bodyEl) return;
+      if (!h.open) {
+        bodyEl.classList.add('d-none');
+        bodyEl.innerHTML = '';
+        return;
+      }
+      bodyEl.classList.remove('d-none');
+      if (h.loading) {
+        bodyEl.innerHTML = '<div class="small text-secondary py-2">⏳ Đang tải danh sách khách check ' + HISTORY_TYPE_LABEL[type] + '...</div>';
+        return;
+      }
+      var html = '';
+      if (h.note) html += '<div class="small text-warning-emphasis mb-2">⚠️ ' + escapeHtml(h.note) + '</div>';
+      if (!h.items.length) html += '<div class="small text-muted py-2">Không có khách nào check ' + HISTORY_TYPE_LABEL[type] + ' (' + dateText + ').</div>';
+      else html += h.items.map(function (item) { return renderMissionHistoryItem(item, type); }).join('');
+      bodyEl.innerHTML = html;
+    });
+  }
+
+  function renderMissionHistoryItem(item, type) {
+    var badgeText = type === 'yesterday' ? '✅ Check hôm qua' : '✅ Check hôm kia';
+    var c = item.customer;
+    var name = c ? (toText(getField(c, ['Ten_khach_hang'])) || item.name || 'Khách hàng') : (item.name || 'Khách hàng');
+    var phone = c ? toText(getField(c, ['sdt'])) : '';
+    var contract = c ? toText(getField(c, ['so_hd'])) : (item.soHd || '');
+    var addr = '';
+    if (c) {
+      var ap = toText(getField(c, ['WARD_HO_KHAU_AP_NEW'])) || toText(getField(c, ['WARD_HO_KHAU_AP_OLD']));
+      var xa = toText(getField(c, ['WARD_HO_KHAU'])) || toText(getField(c, ['WARD_TAM_TRU']));
+      addr = [ap, xa].filter(Boolean).join(' • ');
+    }
+    var checkInfo = c ? getCustomerCheckTypeInfo(c) : { total: 0, hasAo: false, hasGps: false };
+    var histType = toText(item.type).toUpperCase();
+    var hasHistGps = histType.indexOf('GPS') !== -1;
+    var hasHistAo = histType.indexOf('AO') !== -1;
+    var typeBadges = '';
+    if (hasHistGps) typeBadges += '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">🛰️ GPS thật</span>';
+    if (hasHistAo) typeBadges += '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>';
+    if (!typeBadges && checkInfo.typeText) typeBadges += '<span class="badge bg-light text-dark border">' + escapeHtml(checkInfo.typeText) + '</span>';
+    return '' +
+      '<div class="history-item">' +
+        '<div class="d-flex align-items-center gap-2 flex-wrap">' +
+          '<span class="route-label route-label-checked">' + badgeText + '</span>' +
+          '<span class="history-name">' + escapeHtml(name) + '</span>' +
+          typeBadges +
+          (item.matched
+            ? '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + checkInfo.total + ' lần check</span>'
+            : '<span class="badge bg-light text-secondary border">Không có trong kỳ hiện tại</span>') +
+          (contract ? '<span class="small history-meta ms-auto">HĐ: ' + escapeHtml(contract) + '</span>' : '') +
+        '</div>' +
+        (addr ? '<div class="small history-meta text-truncate mt-1">📍 ' + escapeHtml(addr) + '</div>' : '') +
+        (phone ? '<div class="small history-meta mt-1">📞 ' + escapeHtml(phone) + '</div>' : '') +
+      '</div>';
+  }
+
+  function buildLocalHistoryItems(dateKey) {
+    var list = [];
+    var seen = {};
+    (state.allData || []).forEach(function (c, idx) {
+      var d = parseDate(getField(c, ['Check_Time']));
+      if (!d || formatDateKey(d) !== dateKey) return;
+      var rowIndex = getCustomerRowIndex(c, idx + 2);
+      var key = 'r:' + rowIndex;
+      if (seen[key]) return;
+      seen[key] = true;
+      list.push({
+        key: key,
+        matched: true,
+        fromApi: false,
+        customer: c,
+        rowIndex: rowIndex,
+        name: toText(getField(c, ['Ten_khach_hang'])) || 'Khách hàng',
+        soHd: toText(getField(c, ['so_hd'])),
+        cif: toText(getField(c, ['CIF_CODE', 'CIF'])),
+        type: '',
+        checkedAt: ''
+      });
+    });
+    return list;
+  }
+
+  function matchHistoryRecordToCustomer(rec, monthKey) {
+    var rows = state.allData || [];
+    if (rec.monthTab && normalizeMonthKey(rec.monthTab) === monthKey && Number(rec.rowIndex) > 0) {
+      for (var i = 0; i < rows.length; i++) {
+        var rIdx = getCustomerRowIndex(rows[i], i + 2);
+        if (rIdx === Number(rec.rowIndex)) return { customer: rows[i], rowIndex: rIdx };
+      }
+    }
+    var contract = normalizeContract(rec.soHd);
+    if (contract) {
+      for (var ci = 0; ci < rows.length; ci++) {
+        if (normalizeContract(getField(rows[ci], ['so_hd'])) === contract) {
+          return { customer: rows[ci], rowIndex: getCustomerRowIndex(rows[ci], ci + 2) };
+        }
+      }
+    }
+    var cif = normalizeContract(rec.cif);
+    if (cif) {
+      for (var ii = 0; ii < rows.length; ii++) {
+        if (normalizeContract(getField(rows[ii], ['CIF_CODE', 'CIF'])) === cif) {
+          return { customer: rows[ii], rowIndex: getCustomerRowIndex(rows[ii], ii + 2) };
+        }
+      }
+    }
+    var name = normalizeCustomerName(rec.name);
+    if (name) {
+      var matches = [];
+      rows.forEach(function (c, idx) {
+        if (normalizeCustomerName(getField(c, ['Ten_khach_hang'])) === name) {
+          matches.push({ customer: c, rowIndex: getCustomerRowIndex(c, idx + 2) });
+        }
+      });
+      if (matches.length === 1) return matches[0];
+    }
+    return null;
+  }
+
+  function mergeHistoryItems(apiRecords, localItems, monthKey, dateKey) {
+    var map = {};
+    var order = [];
+    function addOrMerge(item, fromApi) {
+      var existing = map[item.key];
+      if (!existing) {
+        map[item.key] = item;
+        order.push(item.key);
+        return;
+      }
+      if (!existing.customer && item.customer) {
+        existing.customer = item.customer;
+        existing.rowIndex = item.rowIndex;
+        existing.matched = true;
+      }
+      if (!existing.name && item.name) existing.name = item.name;
+      if (!existing.soHd && item.soHd) existing.soHd = item.soHd;
+      if (!existing.cif && item.cif) existing.cif = item.cif;
+      if (item.fromApi || fromApi) {
+        if (item.type) existing.type = item.type;
+        if (item.checkedAt) existing.checkedAt = item.checkedAt;
+        existing.fromApi = true;
+      }
+    }
+    localItems.forEach(function (it) { addOrMerge(it, false); });
+    (apiRecords || []).forEach(function (rec) {
+      if (!rec) return;
+      if (rec.date && rec.date !== dateKey) return;
+      var match = matchHistoryRecordToCustomer(rec, monthKey);
+      var key = match
+        ? ('r:' + match.rowIndex)
+        : ('x:' + toText(rec.monthTab) + ':' + toText(rec.rowIndex) + ':' + normalizeContract(rec.soHd) + ':' + normalizeContract(rec.cif) + ':' + normalizeCustomerName(rec.name));
+      addOrMerge({
+        key: key,
+        matched: !!match,
+        fromApi: true,
+        customer: match ? match.customer : null,
+        rowIndex: match ? match.rowIndex : (Number(rec.rowIndex) || 0),
+        name: toText(rec.name),
+        soHd: toText(rec.soHd),
+        cif: toText(rec.cif),
+        type: toText(rec.type),
+        checkedAt: toText(rec.checkedAt)
+      }, true);
+    });
+    var items = order.map(function (k) { return map[k]; });
+    items.sort(function (a, b) {
+      if (a.matched !== b.matched) return a.matched ? -1 : 1;
+      var at = toText(a.checkedAt);
+      var bt = toText(b.checkedAt);
+      if (at && bt && at !== bt) return bt.localeCompare(at);
+      return String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+    });
+    return items;
+  }
+
+  function toggleMissionHistory(type) {
+    var h = state.history && state.history[type];
+    if (!h) return;
+    if (h.open) {
+      h.open = false;
+      renderMissionHistorySections();
       return;
     }
-    listEl.innerHTML = stops.map(function (stop) {
-      var c = stop.customer;
-      var rowIndex = stop.rowIndex;
-      var isOpen = Number(state.expandedRow) === Number(rowIndex);
-      var loc = stop.loc || {};
-      var photo = readPhoto(c, rowIndex);
-      var checkInfo = getCustomerCheckTypeInfo(c);
-      if (stop.checkCount > checkInfo.total) checkInfo.total = stop.checkCount;
-      var isChecked = !!stop.checkedToday;
-      var gpsChinhText = loc.gpsChinh ? (loc.gpsChinh.lat.toFixed(6) + ', ' + loc.gpsChinh.lng.toFixed(6)) : '---';
-      var gpsNewText = loc.gpsApNew ? (loc.gpsApNew.lat.toFixed(6) + ', ' + loc.gpsApNew.lng.toFixed(6)) : '---';
-      var gpsOldText = loc.gpsApOld ? (loc.gpsApOld.lat.toFixed(6) + ', ' + loc.gpsApOld.lng.toFixed(6)) : '---';
-      var destText = stop.coord ? (stop.coord.lat.toFixed(6) + ', ' + stop.coord.lng.toFixed(6)) : 'Chưa có tọa độ';
-      var apNewShort = loc.apNew || '---';
-      var apOldShort = loc.apOld || '---';
-      var shortAddress = 'Mới: ' + apNewShort + ' • Cũ: ' + apOldShort + (loc.xa ? ' • ' + loc.xa : '');
-      var noteText = stop.noteText || toText(getField(c, ['Ghi_chu']));
-      var sameHamletBadge = stop.hamletStopCount > 1
-        ? '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle" title="Cùng ấp: ' + escapeHtml(shortAddress) + '">🏘️ Cùng ấp</span>'
-        : '';
-      var photoEmptyCls = photo ? 'd-none' : 'route-photo-empty';
-      var imgCls = photo ? 'route-photo' : 'route-photo d-none';
-      var nav = getMissionNavigation(stop);
-      var dirUrl = buildNavigationUrl(stop);
-      var phone = toText(getField(c, ['sdt']));
-      var debt = parseMoney(getField(c, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no']));
-      var totalRec = parseMoney(getField(c, ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)']));
-      var ratio = (debt + totalRec) > 0 ? Math.round((totalRec / (debt + totalRec)) * 1000) / 10 : null;
-      var paidPeriodsRaw = toText(getField(c, ['So_ky_da_dong']));
-      var paidPeriodsText = paidPeriodsRaw === '' ? '—' : paidPeriodsRaw + ' kỳ';
-      var dueDaysRaw = toText(getField(c, ['Ngay_qua_han', 'Ngay_qua_han_Adjust']));
-      var bucket = toText(getField(c, ['Bucket_hien_tai', 'Bucket_phan_bo (2)', 'Bucket_goc', 'Bucket_phan_bo', 'Bucket']));
-      var noteCase = toText(getField(c, ['Note_case', 'Note case']));
-      var nguon = toText(getField(c, ['Nguon', 'Nguồn']));
-      var lyDoKho = toText(getField(c, ['Ly_do_kho', 'Lý do khó', 'LyDoKho']));
-      var xeStatus = (window.F88Priority && window.F88Priority.normalizeVehicle)
-        ? window.F88Priority.normalizeVehicle(getField(c, ['Tinh_trang_xe', 'Tình trạng xe', 'TinhTrangXe']))
-        : toText(getField(c, ['Tinh_trang_xe']));
-      var cif = toText(getField(c, ['CIF_CODE', 'CIF']));
-      var contactName = toText(getField(c, ['Nguoi_lien_he']));
-      var metricsLine = '<div class="small text-secondary mb-1">' +
-        '<b>💰 Dư nợ gốc:</b> ' + (debt > 0 ? escapeHtml(formatMoney(debt)) : '---') +
-        ' • <b>💼 Lũy kế thu:</b> ' + (totalRec > 0 ? escapeHtml(formatMoney(totalRec)) : '---') + (ratio !== null ? ' (' + ratio + '%)' : '') +
-        ' • <b>📅 Số kỳ:</b> ' + escapeHtml(paidPeriodsText) +
-        ' • <b>⏳ Quá hạn:</b> ' + (dueDaysRaw ? escapeHtml(dueDaysRaw) + ' ngày' : '---') +
-        (bucket ? ' • <b>📦 Bucket:</b> ' + escapeHtml(bucket) : '') +
-        '</div>';
-      var profileLine = '<div class="small text-secondary mb-1">' +
-        (noteCase ? '<b>🏷️ Note case:</b> ' + escapeHtml(noteCase) + ' • ' : '') +
-        (xeStatus ? '<b>🚗 Xe:</b> ' + escapeHtml(xeStatus) + ' • ' : '') +
-        (lyDoKho ? '<b>🚧 Lý do khó:</b> ' + escapeHtml(lyDoKho) + ' • ' : '') +
-        (nguon ? '<b>🔖 Nguồn:</b> ' + escapeHtml(nguon) + ' • ' : '') +
-        (cif ? '<b>🆔 CIF:</b> ' + escapeHtml(cif) + ' • ' : '') +
-        (contactName ? '<b>👤 Liên hệ:</b> ' + escapeHtml(contactName) : '') +
-        '</div>';
-      return '' +
-        '<div class="route-item' + (isOpen ? ' is-open' : '') + (isChecked ? ' route-item-checked' : '') + '" data-row="' + rowIndex + '" onclick="toggleMissionCustomer(' + rowIndex + ')">' +
-          '<div class="d-flex align-items-center gap-2">' +
-            '<span class="route-label ' + stop.colorClass + '">' + escapeHtml(stop.typeLabel) + '</span>' +
-            '<span class="fw-bold text-primary">' + ((isChecked && !stop.order) ? '✓' : '#' + stop.order) + '</span>' +
-            '<div class="flex-grow-1 min-w-0">' +
-              '<div class="d-flex align-items-center gap-1 flex-wrap">' +
-                '<span class="fw-bold text-primary text-truncate">' + escapeHtml(stop.name) + '</span>' +
-                (isChecked ? '<span class="badge bg-success text-white">✅ Đã check</span>' : '') +
-                (stop.hamletStopCount > 1 ? sameHamletBadge : '') +
-                (photo ? '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" title="Mở ảnh khách" onclick="event.stopPropagation(); openMissionPhotoModal(' + rowIndex + ')">📷</button>' : '') +
-              '</div>' +
-              '<div class="small text-secondary text-truncate route-address-line" title="' + escapeHtml(shortAddress) + '">📍 ' + escapeHtml(shortAddress) + '</div>' +
-              '<div class="small text-secondary d-flex gap-1 align-items-center flex-wrap">' +
-                '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + checkInfo.total + ' lần check</span>' +
-                (checkInfo.hasAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
-                (checkInfo.hasGps ? '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">📍 GPS thật</span>' : '') +
-                ((!checkInfo.hasAo && !checkInfo.hasGps && checkInfo.total > 0) ? '<span class="badge bg-light text-dark border">❔ Chưa rõ ảo/thật</span>' : '') +
-                (noteText ? '<span class="text-truncate" style="max-width:240px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
-              '</div>' +
-            '</div>' +
-            '<span class="route-time">' + (isChecked ? '✅ ' : '⏰ ') + escapeHtml(stop.plannedText) + '</span>' +
-            '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" onclick="event.stopPropagation(); toggleMissionCustomer(' + rowIndex + ')">' + (isOpen ? 'Đóng' : 'Mở') + '</button>' +
-            '<span class="priority-chevron text-muted small">' + (isOpen ? '▴' : '▾') + '</span>' +
-          '</div>' +
-          '<div class="route-detail mt-2 ' + (isOpen ? '' : 'd-none') + '" onclick="event.stopPropagation()">' +
-            '<div class="row g-2">' +
-              '<div class="col-12 col-md-4">' +
-                '<img id="missionPhoto_' + rowIndex + '" class="' + imgCls + '" src="' + escapeHtml(photo || '') + '" alt="Ảnh nhận diện khách" />' +
-                '<div id="missionPhotoEmpty_' + rowIndex + '" class="' + photoEmptyCls + '">Chưa có ảnh nhận diện</div>' +
-                '<div class="d-flex gap-1 mt-1 flex-wrap">' +
-                  '<label class="btn btn-sm btn-outline-secondary mb-0" onclick="event.stopPropagation()">📷 Tải ảnh<input type="file" accept="image/*" class="d-none" onchange="handleMissionPhotoUpload(' + rowIndex + ', this)" /></label>' +
-                  '<button type="button" id="missionPhotoView_' + rowIndex + '" class="btn btn-sm btn-outline-primary ' + (photo ? '' : 'd-none') + '" onclick="openMissionPhotoModal(' + rowIndex + ')">🔍 Xem ảnh</button>' +
-                  '<button type="button" id="missionPhotoDelete_' + rowIndex + '" class="btn btn-sm btn-outline-danger ' + (photo ? '' : 'd-none') + '" onclick="deleteMissionPhoto(' + rowIndex + ')">🗑️ Xóa ảnh</button>' +
-                '</div>' +
-                '<div class="mt-1"><a class="btn btn-sm btn-outline-primary w-100" href="' + dirUrl + '" target="_blank" rel="noopener">🧭 Điều hướng ưu tiên' + (nav && nav.label ? ' (' + escapeHtml(nav.label) + ')' : '') + '</a></div>' +
-              '</div>' +
-              '<div class="col-12 col-md-8">' +
-                '<div class="small mb-1"><b>🏠 Ấp mới:</b> ' + escapeHtml(loc.apNew || '---') + ' • <b>Ấp cũ:</b> ' + escapeHtml(loc.apOld || '---') + '</div>' +
-                '<div class="small mb-1"><b>📍 Xã/Thường trú:</b> ' + escapeHtml(loc.xa || '---') + ' • <b>📞 SĐT:</b> ' + escapeHtml(phone || '---') + '</div>' +
-                '<div class="route-gps-line mb-1"><b>🛰️ GPS chính:</b> ' + escapeHtml(gpsChinhText) + ' • <b>GPS ấp mới:</b> ' + escapeHtml(gpsNewText) + ' • <b>GPS ấp cũ:</b> ' + escapeHtml(gpsOldText) + '</div>' +
-                '<div class="route-gps-line mb-1"><b>🧭 Điểm đến tuyến:</b> ' + escapeHtml(destText) +
-                  ' <span class="badge ' + (stop.coordApprox ? 'bg-warning text-dark' : 'bg-success-subtle text-success-emphasis border border-success-subtle') + '">' + escapeHtml(stop.coordLabel || 'Chưa có GPS') + '</span>' +
-                  (stop.hamletInfo && stop.hamletInfo.approx
-                    ? (stop.hamletInfo.approxCommuneCenter
-                        ? ' <span class="small text-warning-emphasis">trung tâm xã' + (stop.hamletInfo.commune ? ' ' + escapeHtml(stop.hamletInfo.commune) : '') + '</span>'
-                        : ' <span class="small text-warning-emphasis">gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') + (stop.hamletInfo.approxSameCommune ? ' (cùng xã)' : '') + '</span>')
-                    : '') +
-                '</div>' +
-                metricsLine +
-                (noteText ? '<div class="small mb-1 text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '') +
-                profileLine +
-                '<div class="small text-secondary mb-2">⭐ Điểm ưu tiên: <b>' + stop.score + '</b> • Điểm tuyến (gồm số lần check): <b>' + (stop.routeScore != null ? stop.routeScore : stop.score) + '</b> • Check trong kỳ: <b>' + checkInfo.total + ' lần</b>' + (checkInfo.typeText ? ' (' + escapeHtml(checkInfo.typeText) + ')' : '') + ' • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
-                  (stop.appointmentUpcoming && stop.appointmentDateText ? ' • <span class="text-warning-emphasis fw-bold">📅 Check trước hẹn ' + escapeHtml(stop.appointmentDateText) + '</span>' : '') + '</div>' +
-                '<div class="d-flex gap-1 flex-wrap mb-2">' +
-                  '<button type="button" class="btn btn-sm fw-bold text-white" style="background-color:#6f42c1;" onclick="performMissionCheck(' + rowIndex + ', \'AO\')">🛡️ Check Ảo</button>' +
-                  '<button type="button" class="btn btn-sm btn-success fw-bold" onclick="performMissionCheck(' + rowIndex + ', \'GPS\')">📍 Check GPS</button>' +
-                  '<button type="button" class="btn btn-sm btn-outline-warning fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'ap\')">🛰️ Lấy lại GPS ấp</button>' +
-                  '<button type="button" class="btn btn-sm btn-outline-secondary fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'classify\')">🏷️ Phân loại</button>' +
-                  (phone ? '<a class="btn btn-sm btn-outline-success" href="tel:' + escapeHtml(phone.replace(/[^\d+]/g, '')) + '">📞 Gọi</a>' : '') +
-                '</div>' +
-                '<div id="missionApPanel_' + rowIndex + '" class="d-none mb-2 p-2 bg-light border rounded" onclick="event.stopPropagation()">' +
-                  buildMissionApPanel(rowIndex, c, loc) +
-                '</div>' +
-                '<div id="missionClassifyPanel_' + rowIndex + '" class="d-none mb-2 p-2 bg-light border rounded" onclick="event.stopPropagation()">' +
-                  '<div class="small fw-bold text-secondary mb-1">🏷️ Phân loại khách hàng (chọn để cập nhật):</div>' +
-                  '<div class="row g-2">' + buildMissionClassifySelects(c, rowIndex) + '</div>' +
-                '</div>' +
-              '</div>' +
-            '</div>' +
-          '</div>' +
-        '</div>';
-    }).join('');
+    h.open = true;
+    if (!h.loaded && !h.loading) {
+      loadMissionHistory(type);
+      return;
+    }
+    renderMissionHistorySections();
+  }
+
+  function loadMissionHistory(type) {
+    var h = state.history && state.history[type];
+    if (!h || h.loading) return;
+    var monthKey = state.selectedMonth;
+    var dateKey = formatDateKey(getHistoryDate(type));
+    h.loading = true;
+    h.loaded = false;
+    h.items = [];
+    h.note = '';
+    h.source = '';
+    h.dateKey = dateKey;
+    renderMissionHistorySections();
+    var localItems = buildLocalHistoryItems(dateKey);
+    var apiPromise;
+    if (window.F88_API && typeof window.F88_API.fetch === 'function') {
+      apiPromise = window.F88_API.fetch('getCheckHistory', { month: monthKey, dates: dateKey }).catch(function (err) {
+        console.warn('Không tải được lịch sử check:', err);
+        return { success: false, records: [] };
+      });
+    } else {
+      apiPromise = Promise.resolve({ success: false, records: [] });
+    }
+    apiPromise.then(function (res) {
+      if (state.selectedMonth !== monthKey || state.history[type] !== h) return;
+      var apiOk = !!(res && res.success !== false && Array.isArray(res.records));
+      var apiRecords = apiOk ? res.records : [];
+      var items = mergeHistoryItems(apiRecords, localItems, monthKey, dateKey);
+      h.items = items;
+      h.loaded = true;
+      h.loading = false;
+      var hasLocalOnly = items.some(function (it) { return !it.fromApi; });
+      if (apiOk && apiRecords.length) {
+        h.source = hasLocalOnly ? 'local' : 'api';
+        if (hasLocalOnly) h.note = 'Một phần khách chỉ có trong Check_Time của kỳ hiện tại (chưa có bản ghi lịch sử trên máy chủ).';
+      } else {
+        h.source = 'local';
+        h.note = apiOk
+          ? 'Máy chủ chưa có bản ghi lịch sử cho ngày này – đang hiển thị theo Check_Time của kỳ hiện tại (nếu có).'
+          : 'Chưa tải được lịch sử từ máy chủ (cần triển khai lại Apps Script để lưu lịch sử check) – đang hiển thị theo Check_Time của kỳ hiện tại.';
+      }
+      renderMissionHistorySections();
+    }).catch(function (err) {
+      console.error(err);
+      if (state.selectedMonth !== monthKey || state.history[type] !== h) return;
+      h.items = mergeHistoryItems([], localItems, monthKey, dateKey);
+      h.loaded = true;
+      h.loading = false;
+      h.source = 'local';
+      h.note = 'Không tải được lịch sử – đang hiển thị theo Check_Time của kỳ hiện tại (nếu có).';
+      renderMissionHistorySections();
+    });
   }
 
   function renderMissionMap() {
@@ -2001,6 +2607,9 @@
       state.mapLayer = L.layerGroup().addTo(state.map);
     }
     var stops = state.stops || [];
+    var activeStops = stops.filter(function (s) { return !s.checkedToday; });
+    var checkedStops = getCheckedTodayStops();
+    state.checkedTodayStops = checkedStops;
     var latlngs = [];
     if (state.userLocation) {
       var userMarker = L.marker([state.userLocation.lat, state.userLocation.lng], {
@@ -2012,8 +2621,8 @@
       }).addTo(state.mapLayer);
       userMarker.bindPopup('<b>📍 Vị trí hiện tại</b>');
     }
-    var colors = ['#0d6efd', '#198754', '#dc3545'];
-    stops.forEach(function (stop) {
+    var allCoords = [];
+    function addStopMarker(stop) {
       if (!stop.coord) return;
       var isTailChecked = stop.checkedToday && !stop.order;
       var color = getMissionStopColor(stop);
@@ -2047,11 +2656,60 @@
         '</div>'
       );
       if (stop.order) latlngs.push([stop.coord.lat, stop.coord.lng]);
+      allCoords.push([stop.coord.lat, stop.coord.lng]);
+    }
+    function addExtraGpsMarkers(stop) {
+      var loc = stop.loc || {};
+      if (!loc.gpsExtra || !loc.gpsExtra.length) {
+        if (stop.customer) ensureLocGpsExtra(loc, stop.customer);
+      }
+      var extras = (stop.loc && stop.loc.gpsExtra) || [];
+      if (!extras.length) return;
+      var usedIdx = -1;
+      if (stop.coordLabel && stop.coordLabel.indexOf('GPS ') === 0) {
+        var parsedIdx = Number(stop.coordLabel.replace('GPS ', ''));
+        if (!isNaN(parsedIdx) && parsedIdx >= 1 && parsedIdx <= 5) usedIdx = parsedIdx;
+      }
+      extras.forEach(function (g) {
+        if (!g || !g.coord) return;
+        var isUsedDest = (g.index === usedIdx) ||
+          (stop.coord && Math.abs(stop.coord.lat - g.coord.lat) < 1e-6 && Math.abs(stop.coord.lng - g.coord.lng) < 1e-6);
+        var lat = g.coord.lat;
+        var lng = g.coord.lng;
+        if (isUsedDest) lat += 0.00018;
+        var extraIcon = L.divIcon({
+          className: 'route-extra-gps-marker',
+          html: '<div style="border-radius:999px;padding:1px 6px;font-size:10px;font-weight:800;color:#fff;background:#0d9488;border:2px solid #fff;box-shadow:0 1px 5px rgba(0,0,0,.3);white-space:nowrap;">GPS' + g.index + '</div>',
+          iconSize: [40, 20], iconAnchor: [20, 10]
+        });
+        var m = L.marker([lat, lng], { icon: extraIcon }).addTo(state.mapLayer);
+        allCoords.push([g.coord.lat, g.coord.lng]);
+        m.bindPopup(
+          '<div style="min-width:200px;font-size:12px;">' +
+            '<div class="fw-bold text-primary">' + escapeHtml(stop.name) + '</div>' +
+            '<div>🛰️ <b>' + escapeHtml(g.label) + '</b> (điểm phụ – không check)</div>' +
+            '<div>' + g.coord.lat.toFixed(6) + ', ' + g.coord.lng.toFixed(6) + '</div>' +
+            '<div class="small ' + (isUsedDest ? 'text-success fw-bold' : 'text-secondary') + '">' + (isUsedDest ? 'Đang dùng làm điểm đến của khách' : 'Dự phòng (điểm đến hiện tại: ' + escapeHtml(stop.coordLabel || 'chưa có') + ')') + '</div>' +
+          '</div>'
+        );
+      });
+    }
+    activeStops.forEach(function (stop) {
+      addStopMarker(stop);
+      addExtraGpsMarkers(stop);
+    });
+    var checkedSeen = {};
+    activeStops.forEach(function (s) { checkedSeen[Number(s.rowIndex)] = true; });
+    checkedStops.forEach(function (stop) {
+      var key = Number(stop.rowIndex);
+      if (checkedSeen[key]) return;
+      checkedSeen[key] = true;
+      addStopMarker(stop);
+      addExtraGpsMarkers(stop);
     });
     if (latlngs.length > 1) {
       L.polyline(latlngs, { color: '#0d6efd', weight: 4, opacity: 0.75 }).addTo(state.mapLayer);
     }
-    var allCoords = stops.filter(function (s) { return !!s.coord; }).map(function (s) { return [s.coord.lat, s.coord.lng]; });
     if (allCoords.length) {
       var bounds = L.latLngBounds(allCoords);
       if (state.userLocation) bounds.extend([state.userLocation.lat, state.userLocation.lng]);
@@ -2102,7 +2760,7 @@
       return;
     }
     state.expandedRow = nextExpanded;
-    var items = document.querySelectorAll('#missionList .route-item');
+    var items = document.querySelectorAll('.route-item[data-row]');
     Array.prototype.forEach.call(items, function (item) {
       var row = Number(item.getAttribute('data-row'));
       var open = !isSame && row === target;
@@ -2115,13 +2773,16 @@
   }
 
   function toggleMissionPanel(rowIndex, type) {
-    var panelId = type === 'ap' ? ('missionApPanel_' + rowIndex) : ('missionClassifyPanel_' + rowIndex);
-    var otherId = type === 'ap' ? ('missionClassifyPanel_' + rowIndex) : ('missionApPanel_' + rowIndex);
+    var suffix = type === 'ap' ? 'missionApPanel_' : (type === 'gps' ? 'missionGpsPanel_' : 'missionClassifyPanel_');
+    var panelId = suffix + rowIndex;
     var panel = document.getElementById(panelId);
-    var other = document.getElementById(otherId);
     if (!panel) return;
     var willShow = panel.classList.contains('d-none');
-    if (other) other.classList.add('d-none');
+    ['missionApPanel_', 'missionGpsPanel_', 'missionClassifyPanel_'].forEach(function (prefix) {
+      if (prefix === suffix) return;
+      var other = document.getElementById(prefix + rowIndex);
+      if (other) other.classList.add('d-none');
+    });
     panel.classList.toggle('d-none', !willShow);
   }
 
@@ -2143,6 +2804,7 @@
         stops.push(checkedStop);
       }
     }
+    refreshMissionStopOrders();
     var prevOrd = Number(previousOrder || 0);
     var nextStop = null;
     stops.forEach(function (s) {
@@ -2160,7 +2822,7 @@
     saveMissionRoute();
     if (nextStop) {
       setTimeout(function () {
-        var el = document.querySelector('#missionList .route-item[data-row="' + nextStop.rowIndex + '"]');
+        var el = document.querySelector('.route-item[data-row="' + nextStop.rowIndex + '"]');
         if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 80);
     }
@@ -2168,9 +2830,9 @@
 
   function updateMissionCustomerField(rowIndex, fieldName, value) {
     var target = Number(rowIndex);
-    var stop = (state.stops || []).find(function (s) { return Number(s.rowIndex) === target; });
-    var customer = stop ? stop.customer : (state.allData || []).find(function (c) {
-      return getCustomerRowIndex(c, 0) === target;
+    var stop = findMissionStop(target);
+    var customer = stop ? stop.customer : (state.allData || []).find(function (c, idx) {
+      return Number(getCustomerRowIndex(c, idx + 2)) === target;
     });
     if (!customer) return;
     var oldValue = customer[fieldName];
@@ -2195,7 +2857,7 @@
       }
       customer[fieldName] = oldValue;
       state.pendingResort = wasPending;
-      var item = document.querySelector('#missionList .route-item[data-row="' + target + '"]');
+      var item = document.querySelector('.route-item[data-row="' + target + '"]');
       var selectEl = item ? item.querySelector('select[data-field="' + fieldName + '"]') : null;
       if (selectEl) selectEl.value = String(oldValue == null ? '' : oldValue);
       if (Number(state.expandedRow) !== target) buildMission();
@@ -2205,11 +2867,12 @@
 
   function performMissionCheck(rowIndex, type) {
     var target = Number(rowIndex);
-    var stop = (state.stops || []).find(function (s) { return Number(s.rowIndex) === target; });
+    var stop = findMissionStop(target);
     if (!stop) return;
     if (!state.selectedMonth) { showToast('Chưa chọn kỳ tháng.', 'danger'); return; }
     var customer = stop.customer;
     var previousOrder = stop.order;
+    var checkDate = formatDateKey(new Date());
     var checkTime = new Date().toLocaleDateString('vi-VN');
     var nextCount = getCustomerCheckCount(customer) + 1;
     var checkPatch = { Check_Time: checkTime, So_lan_check: nextCount };
@@ -2233,7 +2896,8 @@
         rowIndex: target,
         monthTab: state.selectedMonth,
         type: type,
-        absoluteCount: nextCount
+        absoluteCount: nextCount,
+        checkDate: checkDate
       };
       var beforePatch = {};
       Object.keys(checkPatch).forEach(function (k) { beforePatch[k] = customer[k]; });
@@ -2272,6 +2936,298 @@
     } else {
       saveWithGps(null);
     }
+  }
+
+  function ensureMissionLocationMaps() {
+    if (state.hamletInfos && state.locationByIndex) return;
+    var knownEntries = buildKnownApEntries();
+    var hamletInfos = {};
+    var locationByIndex = {};
+    (state.allData || []).forEach(function (c, idx) {
+      var rowIndex = getCustomerRowIndex(c, idx + 2);
+      locationByIndex[rowIndex] = buildCustomerLocationInfo(c, knownEntries, hamletInfos);
+    });
+    resolveHamletCoordinates(knownEntries, hamletInfos, locationByIndex);
+    state.hamletInfos = hamletInfos;
+    state.locationByIndex = locationByIndex;
+  }
+
+  function refreshMissionStopOrders() {
+    var stops = state.stops || [];
+    if (stops.length && !state.startTime) {
+      var now = new Date();
+      state.startTime = new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours(), now.getMinutes(), 0, 0);
+    }
+    var activeOrder = 0;
+    stops.forEach(function (s) {
+      if (s.checkedToday) {
+        s.order = '';
+        s.plannedTime = null;
+        s.plannedText = 'Đã check';
+        s.colorClass = 'route-label-checked';
+        s.typeLabel = '✅ Đã check hôm nay';
+        return;
+      }
+      activeOrder += 1;
+      s.order = activeOrder;
+      s.plannedTime = new Date(state.startTime.getTime() + (activeOrder - 1) * state.intervalMinutes * 60000);
+      s.plannedText = formatTime(s.plannedTime);
+      if (dateOnly(s.plannedTime).getTime() !== dateOnly(state.startTime).getTime()) {
+        var diffDays = Math.round((dateOnly(s.plannedTime) - dateOnly(state.startTime)) / 86400000);
+        s.plannedText += ' (+' + diffDays + ' ngày)';
+      }
+    });
+    var counts = {};
+    stops.forEach(function (s) {
+      if (s.checkedToday) return;
+      counts[s.hamletKey] = (counts[s.hamletKey] || 0) + 1;
+    });
+    stops.forEach(function (s) {
+      s.hamletStopCount = s.checkedToday ? 1 : (counts[s.hamletKey] || 1);
+    });
+  }
+
+  function buildMissionStopFromCustomer(customer, rowIndex, contextOverride) {
+    ensureMissionLocationMaps();
+    var loc = (state.locationByIndex || {})[rowIndex] ||
+      buildCustomerLocationInfo(customer, buildKnownApEntries(), state.hamletInfos || {});
+    ensureLocGpsExtra(loc, customer);
+    var hInfo = (state.hamletInfos || {})[loc.hamletKey] || {};
+    var context = contextOverride || buildCoverageContext();
+    var evalResult = (window.F88Priority && typeof window.F88Priority.evaluate === 'function')
+      ? window.F88Priority.evaluate(customer, context)
+      : { score: 0, classification: { hdScore: 0, timNhaScore: 0, doKhoScore: 0 }, flags: {} };
+    var checkCount = getCustomerCheckCount(customer);
+    var name = toText(getField(customer, ['Ten_khach_hang'])) || 'Khách hàng';
+    var noteText = toText(getField(customer, ['Ghi_chu']));
+    var dest = getLocDestination(loc, hInfo);
+    var coord = dest.coord;
+    var coordLabel = dest.label;
+
+    var appointment = parseDate(getField(customer, ['Ngay_hen', 'NgayHen']));
+    var appointmentDiffDays = appointment ? Math.round((dateOnly(appointment) - dateOnly(new Date())) / 86400000) : null;
+    var apptTodayOrOverdue = appointment && appointmentDiffDays <= 0;
+    var apptUpcoming = !!(appointment && appointmentDiffDays > 0);
+    var planDate = parseDate(getField(customer, ['kehoachngay', 'KehoachNgay']));
+    var planToday = !!(planDate && isSameToday(planDate));
+    var isNew = checkCount === 0;
+    var isCollect = evalResult.score >= 40 || evalResult.classification.hdScore >= 3;
+    var isCheckExtra = checkCount === 1 && !isCollect;
+    var routeScore = evalResult.score + (checkCount === 0 ? 8 : (checkCount === 1 ? 4 : 0));
+    var checkedToday = hasCheckedToday(customer);
+    var labelInfo;
+    if (checkedToday) {
+      labelInfo = { typeLabel: '✅ Đã check hôm nay', colorClass: 'route-label-checked' };
+    } else if (isNew || isCollect || isCheckExtra || apptTodayOrOverdue || apptUpcoming || planToday) {
+      labelInfo = getMissionRouteLabelInfo({
+        appointmentTodayOrOverdue: apptTodayOrOverdue,
+        planToday: planToday,
+        appointmentUpcoming: apptUpcoming,
+        isNew: isNew,
+        isCheckExtra: isCheckExtra
+      });
+    } else {
+      labelInfo = { typeLabel: '➕ Thêm tay', colorClass: 'route-label-manual' };
+    }
+    return {
+      customer: customer,
+      rowIndex: rowIndex,
+      name: name,
+      noteText: noteText,
+      hamletKey: loc.hamletKey,
+      hamletInfo: hInfo,
+      loc: loc,
+      coord: coord,
+      coordLabel: coordLabel,
+      coordApprox: !!dest.approx,
+      score: evalResult.score,
+      routeScore: routeScore,
+      evalResult: evalResult,
+      checkCount: checkCount,
+      isNew: isNew,
+      isCollect: isCollect,
+      isCheckExtra: isCheckExtra,
+      checkedToday: checkedToday,
+      appointmentTodayOrOverdue: apptTodayOrOverdue,
+      appointmentUpcoming: apptUpcoming,
+      appointmentDate: appointment,
+      appointmentDateText: appointment ? appointment.toLocaleDateString('vi-VN') : '',
+      planToday: planToday,
+      typeLabel: labelInfo.typeLabel,
+      colorClass: labelInfo.colorClass,
+      order: '',
+      plannedTime: null,
+      plannedText: checkedToday ? 'Đã check' : '',
+      hamletStopCount: 1
+    };
+  }
+
+  function renderMissionAddResults(query) {
+    var box = document.getElementById('missionAddResults');
+    if (!box) return;
+    var raw = String(query || '').trim();
+    var q = normalizePlace(raw);
+    state.addSearchResults = [];
+    if (!raw || !q) {
+      box.innerHTML = '';
+      return;
+    }
+    var existing = {};
+    (state.stops || []).forEach(function (s) { existing[Number(s.rowIndex)] = true; });
+    var results = [];
+    (state.allData || []).forEach(function (c, idx) {
+      var rowIndex = getCustomerRowIndex(c, idx + 2);
+      if (existing[rowIndex]) return;
+      if (toText(getField(c, ['Trang_thai_hd'])) === 'Đã tất toán') return;
+      var name = toText(getField(c, ['Ten_khach_hang'])) || 'Khách hàng';
+      var phone = toText(getField(c, ['sdt']));
+      var contract = toText(getField(c, ['so_hd']));
+      var searchText = normalizePlace(name) + ' ' + normalizePlace(phone) + ' ' + normalizePlace(contract);
+      if (searchText.indexOf(q) === -1) return;
+      var xa = toText(getField(c, ['WARD_HO_KHAU', 'WARD_TAM_TRU']));
+      var ap = toText(getField(c, ['WARD_HO_KHAU_AP_NEW']));
+      results.push({
+        rowIndex: rowIndex,
+        name: name,
+        address: (ap ? ap + ' • ' : '') + xa,
+        checkedToday: hasCheckedToday(c)
+      });
+    });
+    results = results.slice(0, 12);
+    state.addSearchResults = results;
+    if (!results.length) {
+      box.innerHTML = '<div class="small text-muted">Không tìm thấy khách phù hợp (hoặc đã có trong lộ trình).</div>';
+      return;
+    }
+    box.innerHTML = results.map(function (r) {
+      return '<button type="button" class="btn btn-sm btn-outline-primary w-100 text-start mb-1 mission-add-result" onclick="addMissionCustomer(' + r.rowIndex + ')">' +
+        '<span class="fw-bold">👤 ' + escapeHtml(r.name) + '</span>' +
+        (r.checkedToday ? ' <span class="badge bg-secondary">Đã check hôm nay</span>' : '') +
+        (r.address ? '<span class="small text-secondary d-block">📍 ' + escapeHtml(r.address) + '</span>' : '') +
+        '</button>';
+    }).join('');
+  }
+
+  function addMissionCustomer(rowIndex) {
+    var target = Number(rowIndex);
+    var found = null;
+    (state.allData || []).some(function (c, idx) {
+      if (Number(getCustomerRowIndex(c, idx + 2)) === target) { found = c; return true; }
+      return false;
+    });
+    if (!found) { showToast('Không tìm thấy khách để thêm.', 'danger'); return; }
+    if ((state.stops || []).some(function (s) { return Number(s.rowIndex) === target; })) {
+      showToast('Khách đã có trong lộ trình.', 'warning');
+      return;
+    }
+    var stop = buildMissionStopFromCustomer(found, target);
+    if (stop.checkedToday) {
+      showToast('Khách đã check hôm nay – đang nằm trong vùng "Đã check hôm nay", không thêm vào tuyến.', 'warning');
+      return;
+    }
+    if (!state.stops) state.stops = [];
+    state.stops.push(stop);
+    state.routeBuilt = true;
+    refreshMissionStopOrders();
+    renderMissionStats();
+    renderMissionList();
+    renderMissionMap();
+    updateNextCheckInfo();
+    saveMissionRoute();
+    var input = document.getElementById('missionAddSearch');
+    if (input) input.value = '';
+    renderMissionAddResults('');
+    showToast('Đã thêm ' + stop.name + ' vào lộ trình.', 'success');
+    setTimeout(function () {
+      var el = document.querySelector('.route-item[data-row="' + target + '"]');
+      if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+  }
+
+  function onMissionAddSearch(value) {
+    renderMissionAddResults(value);
+  }
+
+  function removeMissionStop(rowIndex) {
+    var target = Number(rowIndex);
+    var stop = (state.stops || []).find(function (s) { return Number(s.rowIndex) === target; });
+    if (!stop) return;
+    if (!window.confirm('Xóa khách "' + stop.name + '" khỏi kế hoạch lộ trình?\n(Không xóa dữ liệu khách trong Google Sheets)')) return;
+    state.stops = (state.stops || []).filter(function (s) { return Number(s.rowIndex) !== target; });
+    if (Number(state.expandedRow) === target) state.expandedRow = null;
+    refreshMissionStopOrders();
+    renderMissionStats();
+    renderMissionList();
+    renderMissionMap();
+    updateNextCheckInfo();
+    saveMissionRoute();
+    showToast('Đã xóa khách khỏi lộ trình.', 'info');
+  }
+
+  var missionDragState = null;
+  function onMissionDragStart(e, rowIndex) {
+    var handle = e.currentTarget;
+    var item = handle ? handle.closest('.route-item') : null;
+    if (!item) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    missionDragState = { rowIndex: Number(rowIndex), item: item, pointerId: e.pointerId, moved: false };
+    item.classList.add('is-dragging');
+    try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+  }
+  function onMissionDragMove(e) {
+    if (!missionDragState || e.pointerId !== missionDragState.pointerId) return;
+    e.preventDefault();
+    var y = e.clientY;
+    var dragging = missionDragState.item;
+    var items = Array.prototype.slice.call(document.querySelectorAll('#missionList .route-item'));
+    for (var i = 0; i < items.length; i++) {
+      var el = items[i];
+      if (el === dragging) continue;
+      var rect = el.getBoundingClientRect();
+      if (y >= rect.top && y <= rect.bottom) {
+        var before = y < rect.top + rect.height / 2;
+        if (before) el.parentNode.insertBefore(dragging, el);
+        else el.parentNode.insertBefore(dragging, el.nextSibling);
+        missionDragState.moved = true;
+        break;
+      }
+    }
+  }
+  function commitMissionListOrderFromDom() {
+    var domRows = Array.prototype.slice.call(document.querySelectorAll('#missionList .route-item')).map(function (el) {
+      return Number(el.getAttribute('data-row'));
+    });
+    var byRow = {};
+    (state.stops || []).forEach(function (s) { byRow[Number(s.rowIndex)] = s; });
+    var ordered = [];
+    domRows.forEach(function (row) {
+      var s = byRow[row];
+      if (!s) return;
+      ordered.push(s);
+      delete byRow[row];
+    });
+    (state.stops || []).forEach(function (s) {
+      if (byRow[Number(s.rowIndex)]) ordered.push(s);
+    });
+    state.stops = ordered.filter(function (s) { return !s.checkedToday; })
+      .concat(ordered.filter(function (s) { return s.checkedToday; }));
+    refreshMissionStopOrders();
+    renderMissionStats();
+    renderMissionList();
+    renderMissionMap();
+    updateNextCheckInfo();
+    saveMissionRoute();
+    showToast('Đã cập nhật thứ tự lộ trình.', 'success');
+  }
+  function onMissionDragEnd(e) {
+    if (!missionDragState) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== missionDragState.pointerId) return;
+    var stateRef = missionDragState;
+    missionDragState = null;
+    stateRef.item.classList.remove('is-dragging');
+    if (stateRef.moved) commitMissionListOrderFromDom();
   }
 
   function changeMissionSettings() {
@@ -2356,6 +3312,12 @@
   window.onMissionHamletInput = onMissionHamletInput;
   window.onMissionHamletChange = onMissionHamletChange;
   window.onMissionHamletSelectChange = onMissionHamletSelectChange;
+  window.onMissionAddSearch = onMissionAddSearch;
+  window.addMissionCustomer = addMissionCustomer;
+  window.removeMissionStop = removeMissionStop;
+  window.onMissionDragStart = onMissionDragStart;
+  window.onMissionDragMove = onMissionDragMove;
+  window.onMissionDragEnd = onMissionDragEnd;
   window.toggleMissionCustomer = toggleMissionCustomer;
   window.toggleMissionPanel = toggleMissionPanel;
   window.updateMissionCustomerField = updateMissionCustomerField;
@@ -2363,9 +3325,14 @@
   window.handleMissionPhotoUpload = handleMissionPhotoUpload;
   window.openMissionPhotoModal = openMissionPhotoModal;
   window.deleteMissionPhoto = deleteMissionPhoto;
+  window.deleteMissionPhotoAt = deleteMissionPhotoAt;
   window.captureMissionApGps = captureMissionApGps;
   window.saveMissionApField = saveMissionApField;
   window.openMissionApPanelFromMap = openMissionApPanelFromMap;
+  window.captureMissionExtraGps = captureMissionExtraGps;
+  window.saveMissionExtraGps = saveMissionExtraGps;
+  window.toggleMissionCheckedToday = toggleMissionCheckedToday;
+  window.toggleMissionHistory = toggleMissionHistory;
 
   if (window.F88Auth && typeof window.F88Auth.whenReady === 'function') {
     window.F88Auth.whenReady(initMissionPage);

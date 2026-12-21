@@ -1,5 +1,5 @@
 (function () {
-  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbwmiMHegkaPOpgch78gPSjYefk0l6Du3urk0BD_mSDSWZa1vrokr0o3u6W_BwY9lSk6/exec';
+  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbwX_QyhBp0OZBJ5fy9nUUJgFkZubCcTu1Mk4XouKwl-QBlBO61yYwobIW6y9yhQ5_o/exec';
 
   function ensureAuthed() {
     if (window.F88Auth && !window.F88Auth.isAuthed()) {
@@ -687,6 +687,7 @@
 
 (function () {
   var PHOTO_PREFIX = 'f88_customer_photo_';
+  var MAX_PHOTOS = 12;
 
   function field(row, names) {
     if (!row) return '';
@@ -711,17 +712,85 @@
     return PHOTO_PREFIX + getKey(customer, rowIndex);
   }
 
-  function get(customer, rowIndex) {
-    try { return localStorage.getItem(storageKey(customer, rowIndex)) || ''; } catch (e) { return ''; }
+  function parseList(raw) {
+    if (!raw) return [];
+    var text = String(raw).trim();
+    if (!text) return [];
+    if (text.charAt(0) === '[') {
+      try {
+        var arr = JSON.parse(text);
+        return Array.isArray(arr) ? arr.filter(function (item) { return typeof item === 'string' && item; }) : [];
+      } catch (e) { return []; }
+    }
+    if (text.charAt(0) === '{') {
+      try {
+        var obj = JSON.parse(text);
+        return obj && Array.isArray(obj.items) ? obj.items.filter(function (item) { return typeof item === 'string' && item; }) : [];
+      } catch (e) { return []; }
+    }
+    // Dữ liệu cũ lưu 1 ảnh dạng data URL trực tiếp.
+    return [text];
   }
 
-  function save(customer, rowIndex, dataUrl) {
+  function readList(customer, rowIndex) {
+    try { return parseList(localStorage.getItem(storageKey(customer, rowIndex))); } catch (e) { return []; }
+  }
+
+  function writeList(customer, rowIndex, list) {
     try {
-      localStorage.setItem(storageKey(customer, rowIndex), dataUrl);
+      var key = storageKey(customer, rowIndex);
+      if (!list || !list.length) {
+        localStorage.removeItem(key);
+        return true;
+      }
+      localStorage.setItem(key, JSON.stringify(list));
       return true;
     } catch (e) {
       return false;
     }
+  }
+
+  function get(customer, rowIndex) {
+    return readList(customer, rowIndex)[0] || '';
+  }
+
+  function getAll(customer, rowIndex) {
+    return readList(customer, rowIndex);
+  }
+
+  // Ghi đè 1 ảnh duy nhất (giữ tương thích thao tác cũ).
+  function save(customer, rowIndex, dataUrl) {
+    if (!dataUrl) return false;
+    return writeList(customer, rowIndex, [dataUrl]);
+  }
+
+  function addMany(customer, rowIndex, dataUrls) {
+    var urls = Array.isArray(dataUrls) ? dataUrls : (dataUrls ? [dataUrls] : []);
+    var list = readList(customer, rowIndex);
+    var before = list.length;
+    var skipped = 0;
+    urls.forEach(function (url) {
+      if (!url || typeof url !== 'string') return;
+      if (list.length >= MAX_PHOTOS) { skipped += 1; return; }
+      list.push(url);
+    });
+    var added = list.length - before;
+    if (!added) {
+      return { ok: skipped > 0, added: 0, total: before, limit: MAX_PHOTOS, skipped: skipped, limitReached: before >= MAX_PHOTOS };
+    }
+    var ok = writeList(customer, rowIndex, list);
+    if (!ok) {
+      return { ok: false, added: 0, total: before, limit: MAX_PHOTOS, skipped: skipped + added, limitReached: false };
+    }
+    return { ok: true, added: added, total: list.length, limit: MAX_PHOTOS, skipped: skipped, limitReached: list.length >= MAX_PHOTOS };
+  }
+
+  function removeAt(customer, rowIndex, index) {
+    var list = readList(customer, rowIndex);
+    var idx = Number(index);
+    if (!isFinite(idx) || idx < 0 || idx >= list.length) return false;
+    list.splice(Math.floor(idx), 1);
+    return writeList(customer, rowIndex, list);
   }
 
   function remove(customer, rowIndex) {
@@ -750,31 +819,100 @@
     reader.readAsDataURL(file);
   }
 
-  function openModal(customer, rowIndex) {
-    var url = get(customer, rowIndex);
-    if (!url) return false;
+  function compressFiles(files, callback) {
+    var arr = Array.prototype.slice.call(files || []);
+    var results = [];
+    var i = 0;
+    if (!arr.length) { callback(results); return; }
+    function next() {
+      if (i >= arr.length) { callback(results); return; }
+      compressFile(arr[i], function (url) {
+        i += 1;
+        if (url) results.push(url);
+        next();
+      });
+    }
+    next();
+  }
+
+  function openModal(customer, rowIndex, startIndex) {
+    var list = readList(customer, rowIndex);
+    if (!list.length) return false;
     var old = document.getElementById('f88PhotoModal');
     if (old) old.remove();
+    var current = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
+    var multiple = list.length > 1;
     var overlay = document.createElement('div');
     overlay.id = 'f88PhotoModal';
     overlay.style.cssText = 'position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.78);display:flex;align-items:center;justify-content:center;padding:14px;';
-    overlay.innerHTML = '<div style="max-width:min(92vw,720px);max-height:90vh;background:#0f172a;border-radius:12px;padding:10px;position:relative;">' +
-      '<button type="button" id="f88PhotoModalClose" style="position:absolute;top:6px;right:8px;z-index:2;border:0;border-radius:999px;width:32px;height:32px;font-weight:800;background:#fff;">✕</button>' +
-      '<img src="' + url + '" alt="Ảnh khách" style="display:block;max-width:100%;max-height:82vh;border-radius:8px;object-fit:contain;" />' +
+    var thumbsHtml = multiple
+      ? '<div id="f88PhotoThumbs" style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:8px;max-height:88px;overflow-y:auto;">' +
+          list.map(function (url, i) {
+            return '<img data-photo-idx="' + i + '" src="' + url + '" alt="Ảnh ' + (i + 1) + '" style="width:46px;height:46px;object-fit:cover;border-radius:6px;border:2px solid transparent;cursor:pointer;opacity:.75;" />';
+          }).join('') +
+        '</div>'
+      : '';
+    overlay.innerHTML =
+      '<div id="f88PhotoModalBox" style="max-width:min(94vw,720px);max-height:92vh;background:#0f172a;border-radius:12px;padding:10px;position:relative;">' +
+        '<button type="button" id="f88PhotoModalClose" style="position:absolute;top:6px;right:8px;z-index:3;border:0;border-radius:999px;width:32px;height:32px;font-weight:800;background:#fff;">✕</button>' +
+        (multiple ? '<button type="button" id="f88PhotoPrev" style="position:absolute;left:6px;top:50%;transform:translateY(-50%);z-index:3;border:0;border-radius:999px;width:34px;height:34px;font-weight:800;font-size:20px;background:rgba(255,255,255,.9);">‹</button>' : '') +
+        (multiple ? '<button type="button" id="f88PhotoNext" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);z-index:3;border:0;border-radius:999px;width:34px;height:34px;font-weight:800;font-size:20px;background:rgba(255,255,255,.9);">›</button>' : '') +
+        '<img id="f88PhotoModalImg" src="' + list[current] + '" alt="Ảnh khách" style="display:block;max-width:100%;max-height:74vh;border-radius:8px;object-fit:contain;" />' +
+        '<div id="f88PhotoCounter" style="color:#e2e8f0;font-size:12px;font-weight:700;text-align:center;margin-top:4px;">' + (current + 1) + ' / ' + list.length + '</div>' +
+        thumbsHtml +
       '</div>';
+
+    function renderPhoto() {
+      var img = overlay.querySelector('#f88PhotoModalImg');
+      var counter = overlay.querySelector('#f88PhotoCounter');
+      if (img) img.src = list[current];
+      if (counter) counter.textContent = (current + 1) + ' / ' + list.length;
+      var thumbs = overlay.querySelectorAll('[data-photo-idx]');
+      Array.prototype.forEach.call(thumbs, function (th) {
+        var active = Number(th.getAttribute('data-photo-idx')) === current;
+        th.style.borderColor = active ? '#38bdf8' : 'transparent';
+        th.style.opacity = active ? '1' : '.75';
+      });
+    }
+    function closeModal() {
+      document.removeEventListener('keydown', onKeyDown);
+      overlay.remove();
+    }
+    function onKeyDown(ev) {
+      if (!multiple) return;
+      if (ev.key === 'ArrowLeft') { current = (current - 1 + list.length) % list.length; renderPhoto(); }
+      else if (ev.key === 'ArrowRight') { current = (current + 1) % list.length; renderPhoto(); }
+      else if (ev.key === 'Escape') closeModal();
+    }
     overlay.addEventListener('click', function (event) {
-      if (event.target === overlay || event.target.id === 'f88PhotoModalClose') overlay.remove();
+      if (event.target === overlay || event.target.id === 'f88PhotoModalClose') { closeModal(); return; }
+      var prevBtn = event.target.closest ? event.target.closest('#f88PhotoPrev') : null;
+      if (prevBtn && multiple) { current = (current - 1 + list.length) % list.length; renderPhoto(); return; }
+      var nextBtn = event.target.closest ? event.target.closest('#f88PhotoNext') : null;
+      if (nextBtn && multiple) { current = (current + 1) % list.length; renderPhoto(); return; }
+      var thumb = event.target.closest ? event.target.closest('[data-photo-idx]') : null;
+      if (thumb) {
+        current = Number(thumb.getAttribute('data-photo-idx')) || 0;
+        renderPhoto();
+      }
     });
+    document.addEventListener('keydown', onKeyDown);
     document.body.appendChild(overlay);
+    renderPhoto();
     return true;
   }
 
   window.F88Photos = {
+    MAX_PHOTOS: MAX_PHOTOS,
     getKey: getKey,
     get: get,
+    getAll: getAll,
     save: save,
+    addMany: addMany,
+    removeAt: removeAt,
     remove: remove,
     compressFile: compressFile,
+    compressFiles: compressFiles,
     openModal: openModal
   };
 })();

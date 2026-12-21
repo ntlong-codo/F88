@@ -3258,7 +3258,9 @@ function buildCustomerCardHtml(customer, index) {
   const appointmentBadgeHtml = getAppointmentBadgeHtml(customer);
   const noteText = String(customer.Ghi_chu || customer['Ghi_chu'] || '').trim();
   const noteBadgeHtml = noteText ? `<div class="mt-1"><span class="badge bg-success-subtle text-success border border-success-subtle">📝 ${escapeHtml(noteText.length > 38 ? noteText.slice(0, 38) + '...' : noteText)}</span></div>` : '';
-  const customerPhoto = (window.F88Photos && typeof window.F88Photos.get === 'function') ? window.F88Photos.get(customer, rowIndex) : '';
+  const customerPhotos = (window.F88Photos && typeof window.F88Photos.getAll === 'function') ? window.F88Photos.getAll(customer, rowIndex) : [];
+  const customerPhotoCount = customerPhotos.length;
+  const customerPhoto = customerPhotos[0] || '';
   let rowClass = '';
   if (checkAo.toLowerCase().indexOf('ao') !== -1 || checkAo.toLowerCase().indexOf('áo') !== -1) rowClass = 'row-check-ao';
   if (checkGps.toLowerCase().indexOf('gps') !== -1) rowClass = 'row-check-gps';
@@ -3346,14 +3348,14 @@ function buildCustomerCardHtml(customer, index) {
           </div>
 
           <div class="sub-section mt-2">
-            <div class="small fw-bold text-secondary mb-1">📷 Ảnh nhận diện khách</div>
+            <div class="small fw-bold text-secondary mb-1">📷 Ảnh nhận diện khách <span id="indexPhotoCount_${rowIndex}" class="badge bg-light text-dark border">${customerPhotoCount}</span> <span class="fw-normal text-muted">(tối đa ${(window.F88Photos && window.F88Photos.MAX_PHOTOS) || 12} ảnh)</span></div>
             <div class="d-flex flex-wrap gap-2 align-items-start">
               <img id="indexPhoto_${rowIndex}" src="${escapeHtml(customerPhoto || '')}" class="${customerPhoto ? '' : 'd-none'}" style="width:140px;max-height:140px;object-fit:cover;border-radius:8px;border:1px solid #dee2e6;" alt="Ảnh khách" />
               <div id="indexPhotoEmpty_${rowIndex}" class="${customerPhoto ? 'd-none' : ''} small text-muted border rounded p-2">Chưa có ảnh</div>
               <div class="d-flex flex-column gap-1">
-                <label class="btn btn-sm btn-outline-secondary mb-0">📷 Tải ảnh<input type="file" accept="image/*" class="d-none" onchange="handleIndexPhotoUpload(${rowIndex}, this)" /></label>
-                <button type="button" id="indexPhotoView_${rowIndex}" class="btn btn-sm btn-outline-primary ${customerPhoto ? '' : 'd-none'}" onclick="openIndexPhotoModal(${rowIndex})">🔍 Xem ảnh</button>
-                <button type="button" id="indexPhotoDelete_${rowIndex}" class="btn btn-sm btn-outline-danger ${customerPhoto ? '' : 'd-none'}" onclick="deleteIndexPhoto(${rowIndex})">🗑️ Xóa ảnh</button>
+                <label class="btn btn-sm btn-outline-secondary mb-0">📷 Thêm ảnh<input type="file" accept="image/*" multiple class="d-none" onchange="handleIndexPhotoUpload(${rowIndex}, this)" /></label>
+                <button type="button" id="indexPhotoView_${rowIndex}" class="btn btn-sm btn-outline-primary ${customerPhoto ? '' : 'd-none'}" onclick="openIndexPhotoModal(${rowIndex})">🔍 Xem ảnh (${customerPhotoCount})</button>
+                <button type="button" id="indexPhotoDelete_${rowIndex}" class="btn btn-sm btn-outline-danger ${customerPhoto ? '' : 'd-none'}" onclick="deleteIndexPhoto(${rowIndex})">🗑️ Xóa tất cả</button>
               </div>
             </div>
           </div>
@@ -4082,11 +4084,16 @@ async function addQuickPayment(rowIndex, amount) {
 
 function updateIndexPhotoUi(rowIndex, hasPhoto, dataUrl) {
   const customer = findCustomerByRowIndex(rowIndex);
+  const photos = (customer && window.F88Photos && typeof window.F88Photos.getAll === 'function')
+    ? window.F88Photos.getAll(customer, rowIndex)
+    : (hasPhoto ? [dataUrl || ''] : []);
+  const count = photos.length;
+  const firstPhoto = photos[0] || '';
   const img = document.getElementById('indexPhoto_' + rowIndex);
   const empty = document.getElementById('indexPhotoEmpty_' + rowIndex);
   if (img && empty) {
-    if (hasPhoto) {
-      img.src = dataUrl || (customer && window.F88Photos ? window.F88Photos.get(customer, rowIndex) : '');
+    if (count > 0) {
+      img.src = firstPhoto;
       img.classList.remove('d-none');
       empty.classList.add('d-none');
     } else {
@@ -4095,25 +4102,37 @@ function updateIndexPhotoUi(rowIndex, hasPhoto, dataUrl) {
       empty.classList.remove('d-none');
     }
   }
+  const countBadge = document.getElementById('indexPhotoCount_' + rowIndex);
+  if (countBadge) countBadge.textContent = String(count);
   const viewBtn = document.getElementById('indexPhotoView_' + rowIndex);
   const delBtn = document.getElementById('indexPhotoDelete_' + rowIndex);
-  if (viewBtn) viewBtn.classList.toggle('d-none', !hasPhoto);
-  if (delBtn) delBtn.classList.toggle('d-none', !hasPhoto);
+  if (viewBtn) {
+    viewBtn.classList.toggle('d-none', count === 0);
+    viewBtn.textContent = '🔍 Xem ảnh (' + count + ')';
+  }
+  if (delBtn) delBtn.classList.toggle('d-none', count === 0);
 }
 
 function handleIndexPhotoUpload(rowIndex, inputEl) {
-  const file = inputEl && inputEl.files && inputEl.files[0];
-  if (!file) return;
+  const files = inputEl && inputEl.files ? inputEl.files : [];
+  if (!files.length) return;
   const customer = findCustomerByRowIndex(rowIndex);
   if (!customer || !window.F88Photos) return;
-  window.F88Photos.compressFile(file, (dataUrl) => {
-    if (!dataUrl) { showToast('Không đọc được ảnh.', 'danger'); return; }
-    if (!window.F88Photos.save(customer, rowIndex, dataUrl)) {
+  window.F88Photos.compressFiles(files, (dataUrls) => {
+    if (!dataUrls.length) { showToast('Không đọc được ảnh.', 'danger'); return; }
+    const result = window.F88Photos.addMany(customer, rowIndex, dataUrls);
+    if (!result.ok) {
       showToast('Không lưu được ảnh trên máy (bộ nhớ đầy).', 'danger');
       return;
     }
-    updateIndexPhotoUi(rowIndex, true, dataUrl);
-    showToast('Đã lưu ảnh nhận diện trên máy này.', 'success');
+    updateIndexPhotoUi(rowIndex, result.total > 0);
+    if (result.added <= 0 && result.limitReached) {
+      showToast('Đã đủ tối đa ' + result.limit + ' ảnh/khách.', 'warning');
+    } else if (result.skipped > 0) {
+      showToast('Đã thêm ' + result.added + ' ảnh (tổng ' + result.total + '/' + result.limit + '), bỏ qua ' + result.skipped + ' ảnh.', 'warning');
+    } else {
+      showToast('Đã lưu ' + result.added + ' ảnh (tổng ' + result.total + ').', 'success');
+    }
   });
   inputEl.value = '';
 }
@@ -4121,13 +4140,17 @@ function handleIndexPhotoUpload(rowIndex, inputEl) {
 function openIndexPhotoModal(rowIndex) {
   const customer = findCustomerByRowIndex(rowIndex);
   if (!customer || !window.F88Photos) return;
-  if (!window.F88Photos.openModal(customer, rowIndex)) showToast('Khách chưa có ảnh.', 'warning');
+  if (!window.F88Photos.openModal(customer, rowIndex, 0)) showToast('Khách chưa có ảnh.', 'warning');
 }
 
 function deleteIndexPhoto(rowIndex) {
   const customer = findCustomerByRowIndex(rowIndex);
   if (!customer || !window.F88Photos) return;
-  if (!window.confirm('Xóa ảnh nhận diện khách này trên máy?')) return;
+  const photos = typeof window.F88Photos.getAll === 'function' ? window.F88Photos.getAll(customer, rowIndex) : [];
+  const msg = photos.length > 1
+    ? ('Xóa tất cả ' + photos.length + ' ảnh nhận diện khách này trên máy?')
+    : 'Xóa ảnh nhận diện khách này trên máy?';
+  if (!window.confirm(msg)) return;
   window.F88Photos.remove(customer, rowIndex);
   updateIndexPhotoUi(rowIndex, false);
   showToast('Đã xóa ảnh khách.', 'info');
