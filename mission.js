@@ -2196,87 +2196,89 @@
       : toText(getField(c, ['Tinh_trang_xe']));
     var cif = toText(getField(c, ['CIF_CODE', 'CIF']));
     var contactName = toText(getField(c, ['Nguoi_lien_he']));
-    var metricsLine = '<div class="small text-secondary mb-1">' +
-      '<b>💰 Dư nợ gốc:</b> ' + (debt > 0 ? escapeHtml(formatMoney(debt)) : '---') +
-      ' • <b>💼 Lũy kế thu:</b> ' + (totalRec > 0 ? escapeHtml(formatMoney(totalRec)) : '---') + (ratio !== null ? ' (' + ratio + '%)' : '') +
-      ' • <b>📅 Số kỳ:</b> ' + escapeHtml(paidPeriodsText) +
-      ' • <b>⏳ Quá hạn:</b> ' + (dueDaysRaw ? escapeHtml(dueDaysRaw) + ' ngày' : '---') +
-      (bucket ? ' • <b>📦 Bucket:</b> ' + escapeHtml(bucket) : '') +
+    var kpiGrid = '<div class="route-kpi-grid">' +
+      '<div class="route-kpi-item"><span class="k-label">💰 Dư nợ gốc</span><span class="k-value text-danger">' + (debt > 0 ? escapeHtml(formatMoney(debt)) : '---') + '</span></div>' +
+      '<div class="route-kpi-item"><span class="k-label">💼 Lũy kế thu' + (ratio !== null ? ' (' + ratio + '%)' : '') + '</span><span class="k-value text-success">' + (totalRec > 0 ? escapeHtml(formatMoney(totalRec)) : '---') + '</span></div>' +
+      '<div class="route-kpi-item"><span class="k-label">📅 Số kỳ đã đóng</span><span class="k-value">' + escapeHtml(paidPeriodsText) + '</span></div>' +
+      '<div class="route-kpi-item"><span class="k-label">⏳ Quá hạn' + (bucket ? ' • 📦 ' + escapeHtml(bucket) : '') + '</span><span class="k-value">' + (dueDaysRaw ? escapeHtml(dueDaysRaw) + ' ngày' : '---') + '</span></div>' +
       '</div>';
-    var profileLine = '<div class="small text-secondary mb-1">' +
-      (noteCase ? '<b>🏷️ Note case:</b> ' + escapeHtml(noteCase) + ' • ' : '') +
-      (xeStatus ? '<b>🚗 Xe:</b> ' + escapeHtml(xeStatus) + ' • ' : '') +
-      (lyDoKho ? '<b>🚧 Lý do khó:</b> ' + escapeHtml(lyDoKho) + ' • ' : '') +
-      (nguon ? '<b>🔖 Nguồn:</b> ' + escapeHtml(nguon) + ' • ' : '') +
-      (cif ? '<b>🆔 CIF:</b> ' + escapeHtml(cif) + ' • ' : '') +
-      (contactName ? '<b>👤 Liên hệ:</b> ' + escapeHtml(contactName) : '') +
+    var profileParts = [];
+    if (noteCase) profileParts.push('<b>🏷️ Note case:</b> ' + escapeHtml(noteCase));
+    if (xeStatus) profileParts.push('<b>🚗 Xe:</b> ' + escapeHtml(xeStatus));
+    if (lyDoKho) profileParts.push('<b>🚧 Lý do khó:</b> ' + escapeHtml(lyDoKho));
+    if (nguon) profileParts.push('<b>🔖 Nguồn:</b> ' + escapeHtml(nguon));
+    if (cif) profileParts.push('<b>🆔 CIF:</b> ' + escapeHtml(cif));
+    if (contactName) profileParts.push('<b>👤 Liên hệ:</b> ' + escapeHtml(contactName));
+    var profileLine = profileParts.length ? '<div class="info-line">' + profileParts.join(' • ') + '</div>' : '';
+    var infoBox = '<div class="route-info-box">' +
+      '<div class="info-line"><b>🏠 Ấp mới:</b> ' + escapeHtml(loc.apNew || '---') + ' • <b>Ấp cũ:</b> ' + escapeHtml(loc.apOld || '---') + '</div>' +
+      '<div class="info-line"><b>📍 Xã/Thường trú:</b> ' + escapeHtml(loc.xa || '---') + ' • <b>📞 SĐT:</b> ' + escapeHtml(phone || '---') + '</div>' +
+      '<div class="info-line"><b>🛰️ GPS chính:</b> ' + escapeHtml(gpsChinhText) + ' • <b>GPS ấp mới:</b> ' + escapeHtml(gpsNewText) + ' • <b>GPS ấp cũ:</b> ' + escapeHtml(gpsOldText) + '</div>' +
+      '<div class="info-line"><b>🛰️ GPS 1–5:</b> ' + gpsExtraLine + '</div>' +
+      '<div class="info-line"><b>🧭 Điểm đến tuyến:</b> ' + escapeHtml(destText) +
+        ' <span class="badge ' + (stop.coordApprox ? 'bg-warning text-dark' : 'bg-success-subtle text-success-emphasis border border-success-subtle') + '">' + escapeHtml(stop.coordLabel || 'Chưa có GPS') + '</span>' +
+        (stop.hamletInfo && stop.hamletInfo.approx
+          ? (stop.hamletInfo.approxCommuneCenter
+              ? ' <span class="small text-warning-emphasis">trung tâm xã' + (stop.hamletInfo.commune ? ' ' + escapeHtml(stop.hamletInfo.commune) : '') + '</span>'
+              : ' <span class="small text-warning-emphasis">gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') + (stop.hamletInfo.approxSameCommune ? ' (cùng xã)' : '') + '</span>')
+          : '') +
+      '</div>' +
+      (noteText ? '<div class="info-line text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '') +
+      profileLine +
       '</div>';
+    var scoreLine = '<div class="small text-secondary mb-2">⭐ Điểm ưu tiên: <b>' + stop.score + '</b> • Điểm tuyến (gồm số lần check): <b>' + (stop.routeScore != null ? stop.routeScore : stop.score) + '</b> • Check trong kỳ: <b>' + checkInfo.total + ' lần</b>' + (checkInfo.typeText ? ' (' + escapeHtml(checkInfo.typeText) + ')' : '') + ' • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
+      (stop.appointmentUpcoming && stop.appointmentDateText ? ' • <span class="text-warning-emphasis fw-bold">📅 Check trước hẹn ' + escapeHtml(stop.appointmentDateText) + '</span>' : '') + '</div>';
     var maxPhotos = (window.F88Photos && window.F88Photos.MAX_PHOTOS) || 12;
     return '' +
       '<div class="route-item' + (isOpen ? ' is-open' : '') + (isChecked ? ' route-item-checked' : '') + '" data-row="' + rowIndex + '" onclick="toggleMissionCustomer(' + rowIndex + ')">' +
-        '<div class="d-flex align-items-center gap-2">' +
-          (inCheckedRegion ? '' : '<span class="route-drag-handle" title="Kéo lên/xuống để sắp xếp" onclick="event.stopPropagation()" onpointerdown="onMissionDragStart(event, ' + rowIndex + ')" onpointermove="onMissionDragMove(event)" onpointerup="onMissionDragEnd(event)" onpointercancel="onMissionDragEnd(event)">⋮⋮</span>') +
-          '<span class="route-label ' + stop.colorClass + '">' + escapeHtml(stop.typeLabel) + '</span>' +
-          '<span class="fw-bold text-primary">' + ((isChecked && !stop.order) ? '✓' : '#' + stop.order) + '</span>' +
-          '<div class="flex-grow-1 min-w-0">' +
-            '<div class="d-flex align-items-center gap-1 flex-wrap">' +
-              '<span class="fw-bold text-primary text-truncate">' + escapeHtml(stop.name) + '</span>' +
-              (isChecked ? '<span class="badge bg-success text-white">✅ Đã check</span>' : '') +
-              sameHamletBadge +
-              (photos.length ? '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1" title="Mở ảnh khách" onclick="event.stopPropagation(); openMissionPhotoModal(' + rowIndex + ', 0)">📷 ' + photos.length + '</button>' : '') +
-            '</div>' +
-            '<div class="small text-secondary text-truncate route-address-line" title="' + escapeHtml(shortAddress) + '">📍 ' + escapeHtml(shortAddress) + '</div>' +
-            '<div class="small text-secondary d-flex gap-1 align-items-center flex-wrap">' +
-              '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + checkInfo.total + ' lần check</span>' +
-              (checkInfo.hasAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
-              (checkInfo.hasGps ? '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">📍 GPS thật</span>' : '') +
-              ((!checkInfo.hasAo && !checkInfo.hasGps && checkInfo.total > 0) ? '<span class="badge bg-light text-dark border">❔ Chưa rõ ảo/thật</span>' : '') +
-              (noteText ? '<span class="text-truncate" style="max-width:240px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
-            '</div>' +
+        '<div class="route-head">' +
+          '<div class="route-head-top">' +
+            (inCheckedRegion ? '' : '<span class="route-drag-handle" title="Kéo lên/xuống để sắp xếp" onclick="event.stopPropagation()" onpointerdown="onMissionDragStart(event, ' + rowIndex + ')" onpointermove="onMissionDragMove(event)" onpointerup="onMissionDragEnd(event)" onpointercancel="onMissionDragEnd(event)">⋮⋮</span>') +
+            '<span class="route-label ' + stop.colorClass + '">' + escapeHtml(stop.typeLabel) + '</span>' +
+            '<span class="route-order">' + ((isChecked && !stop.order) ? '✓' : '#' + stop.order) + '</span>' +
+            '<span class="route-time">' + (isChecked ? '✅ ' : '⏰ ') + escapeHtml(stop.plannedText) + '</span>' +
+            '<button type="button" class="route-open-btn" onclick="event.stopPropagation(); toggleMissionCustomer(' + rowIndex + ')">' + (isOpen ? 'Thu gọn ▴' : 'Chi tiết ▾') + '</button>' +
           '</div>' +
-          '<span class="route-time">' + (isChecked ? '✅ ' : '⏰ ') + escapeHtml(stop.plannedText) + '</span>' +
-          (inCheckedRegion ? '' : '<button type="button" class="btn btn-sm btn-outline-danger py-0 px-1" title="Xóa khách khỏi lộ trình" onclick="event.stopPropagation(); removeMissionStop(' + rowIndex + ')">🗑</button>') +
-          '<button type="button" class="btn btn-sm btn-outline-primary py-0 px-2" onclick="event.stopPropagation(); toggleMissionCustomer(' + rowIndex + ')">' + (isOpen ? 'Đóng' : 'Mở') + '</button>' +
-          '<span class="priority-chevron text-muted small">' + (isOpen ? '▴' : '▾') + '</span>' +
+          '<div class="route-name-row">' +
+            '<span class="route-name">' + escapeHtml(stop.name) + '</span>' +
+            (isChecked ? '<span class="badge bg-success text-white">✅ Đã check</span>' : '') +
+            sameHamletBadge +
+            (photos.length ? '<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-2" title="Mở ảnh khách" onclick="event.stopPropagation(); openMissionPhotoModal(' + rowIndex + ', 0)">📷 ' + photos.length + '</button>' : '') +
+          '</div>' +
+          '<div class="route-address-head" title="' + escapeHtml(shortAddress) + '">📍 ' + escapeHtml(shortAddress) + '</div>' +
+          '<div class="route-badges-head">' +
+            '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + checkInfo.total + ' lần check</span>' +
+            (checkInfo.hasAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
+            (checkInfo.hasGps ? '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">📍 GPS thật</span>' : '') +
+            ((!checkInfo.hasAo && !checkInfo.hasGps && checkInfo.total > 0) ? '<span class="badge bg-light text-dark border">❔ Chưa rõ ảo/thật</span>' : '') +
+            (noteText ? '<span class="text-secondary small text-truncate" style="max-width:200px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
+            (!inCheckedRegion ? '<button type="button" class="route-delete-btn ms-auto" title="Xóa khách khỏi lộ trình" onclick="event.stopPropagation(); removeMissionStop(' + rowIndex + ')">🗑 Xóa</button>' : '') +
+          '</div>' +
         '</div>' +
-        '<div class="route-detail mt-2 ' + (isOpen ? '' : 'd-none') + '" onclick="event.stopPropagation()">' +
+        '<div class="route-detail ' + (isOpen ? '' : 'd-none') + '" onclick="event.stopPropagation()">' +
           '<div class="row g-2">' +
             '<div class="col-12 col-md-4">' +
               renderMissionPhotoBlockHtml(c, rowIndex) +
-              '<div class="d-flex gap-1 mt-1 flex-wrap">' +
+              '<div class="route-photo-actions">' +
                 '<label class="btn btn-sm btn-outline-secondary mb-0" onclick="event.stopPropagation()">📷 Thêm ảnh<input type="file" accept="image/*" multiple class="d-none" onchange="handleMissionPhotoUpload(' + rowIndex + ', this)" /></label>' +
-                (photos.length ? '<button type="button" class="btn btn-sm btn-outline-primary" onclick="openMissionPhotoModal(' + rowIndex + ', 0)">🔍 Xem ảnh (' + photos.length + ')</button>' : '') +
-                (photos.length ? '<button type="button" class="btn btn-sm btn-outline-danger" onclick="deleteMissionPhoto(' + rowIndex + ')">🗑️ Xóa tất cả</button>' : '') +
+                (photos.length ? '<button type="button" class="btn btn-sm btn-outline-primary" onclick="openMissionPhotoModal(' + rowIndex + ', 0)">🔍 Xem (' + photos.length + ')</button>' : '') +
+                (photos.length ? '<button type="button" class="btn btn-sm btn-outline-danger btn-full" onclick="deleteMissionPhoto(' + rowIndex + ')">🗑️ Xóa tất cả ảnh</button>' : '') +
               '</div>' +
               '<div class="small text-secondary mt-1">Tối đa ' + maxPhotos + ' ảnh/khách (lưu trên máy này).</div>' +
-              '<div class="mt-1"><a class="btn btn-sm btn-outline-primary w-100" href="' + dirUrl + '" target="_blank" rel="noopener">🧭 Điều hướng ưu tiên' + (nav && nav.label ? ' (' + escapeHtml(nav.label) + ')' : '') + '</a></div>' +
+              '<div class="mt-2"><a class="btn btn-outline-primary w-100 fw-bold" href="' + dirUrl + '" target="_blank" rel="noopener">🧭 Điều hướng ưu tiên' + (nav && nav.label ? ' (' + escapeHtml(nav.label) + ')' : '') + '</a></div>' +
             '</div>' +
             '<div class="col-12 col-md-8">' +
-              '<div class="small mb-1"><b>🏠 Ấp mới:</b> ' + escapeHtml(loc.apNew || '---') + ' • <b>Ấp cũ:</b> ' + escapeHtml(loc.apOld || '---') + '</div>' +
-              '<div class="small mb-1"><b>📍 Xã/Thường trú:</b> ' + escapeHtml(loc.xa || '---') + ' • <b>📞 SĐT:</b> ' + escapeHtml(phone || '---') + '</div>' +
-              '<div class="route-gps-line mb-1"><b>🛰️ GPS chính:</b> ' + escapeHtml(gpsChinhText) + ' • <b>GPS ấp mới:</b> ' + escapeHtml(gpsNewText) + ' • <b>GPS ấp cũ:</b> ' + escapeHtml(gpsOldText) + '</div>' +
-              '<div class="route-gps-line mb-1"><b>🛰️ GPS 1–5:</b> ' + gpsExtraLine + '</div>' +
-              '<div class="route-gps-line mb-1"><b>🧭 Điểm đến tuyến:</b> ' + escapeHtml(destText) +
-                ' <span class="badge ' + (stop.coordApprox ? 'bg-warning text-dark' : 'bg-success-subtle text-success-emphasis border border-success-subtle') + '">' + escapeHtml(stop.coordLabel || 'Chưa có GPS') + '</span>' +
-                (stop.hamletInfo && stop.hamletInfo.approx
-                  ? (stop.hamletInfo.approxCommuneCenter
-                      ? ' <span class="small text-warning-emphasis">trung tâm xã' + (stop.hamletInfo.commune ? ' ' + escapeHtml(stop.hamletInfo.commune) : '') + '</span>'
-                      : ' <span class="small text-warning-emphasis">gần ' + escapeHtml(stop.hamletInfo.approxNeighbor || '') + (stop.hamletInfo.approxSameCommune ? ' (cùng xã)' : '') + '</span>')
-                  : '') +
-              '</div>' +
-              metricsLine +
-              (noteText ? '<div class="small mb-1 text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '') +
-              profileLine +
-              '<div class="small text-secondary mb-2">⭐ Điểm ưu tiên: <b>' + stop.score + '</b> • Điểm tuyến (gồm số lần check): <b>' + (stop.routeScore != null ? stop.routeScore : stop.score) + '</b> • Check trong kỳ: <b>' + checkInfo.total + ' lần</b>' + (checkInfo.typeText ? ' (' + escapeHtml(checkInfo.typeText) + ')' : '') + ' • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
-                (stop.appointmentUpcoming && stop.appointmentDateText ? ' • <span class="text-warning-emphasis fw-bold">📅 Check trước hẹn ' + escapeHtml(stop.appointmentDateText) + '</span>' : '') + '</div>' +
-              '<div class="d-flex gap-1 flex-wrap mb-2">' +
-                '<button type="button" class="btn btn-sm fw-bold text-white" style="background-color:#6f42c1;" onclick="performMissionCheck(' + rowIndex + ', \'AO\')">🛡️ Check Ảo</button>' +
-                '<button type="button" class="btn btn-sm btn-success fw-bold" onclick="performMissionCheck(' + rowIndex + ', \'GPS\')">📍 Check GPS</button>' +
-                '<button type="button" class="btn btn-sm btn-outline-warning fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'ap\')">🛰️ Lấy lại GPS ấp</button>' +
-                '<button type="button" class="btn btn-sm btn-outline-primary fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'gps\')">🛰️ GPS 1–5</button>' +
-                '<button type="button" class="btn btn-sm btn-outline-secondary fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'classify\')">🏷️ Phân loại</button>' +
-                (!inCheckedRegion ? '<button type="button" class="btn btn-sm btn-outline-danger fw-bold" onclick="removeMissionStop(' + rowIndex + ')">🗑 Xóa khỏi lộ trình</button>' : '') +
-                (phone ? '<a class="btn btn-sm btn-outline-success" href="tel:' + escapeHtml(phone.replace(/[^\d+]/g, '')) + '">📞 Gọi</a>' : '') +
+              kpiGrid +
+              infoBox +
+              scoreLine +
+              '<div class="route-action-grid">' +
+                '<button type="button" class="btn fw-bold text-white" style="background-color:#6f42c1;" onclick="performMissionCheck(' + rowIndex + ', \'AO\')">🛡️ Check Ảo</button>' +
+                '<button type="button" class="btn btn-success fw-bold" onclick="performMissionCheck(' + rowIndex + ', \'GPS\')">📍 Check GPS</button>' +
+                '<button type="button" class="btn btn-outline-warning fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'ap\')">🛰️ GPS ấp</button>' +
+                '<button type="button" class="btn btn-outline-primary fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'gps\')">🛰️ GPS 1–5</button>' +
+                '<button type="button" class="btn btn-outline-secondary fw-bold" onclick="toggleMissionPanel(' + rowIndex + ', \'classify\')">🏷️ Phân loại</button>' +
+                (phone ? '<a class="btn btn-outline-success" href="tel:' + escapeHtml(phone.replace(/[^\d+]/g, '')) + '">📞 Gọi ' + escapeHtml(phone) + '</a>' : '') +
+                (!inCheckedRegion ? '<button type="button" class="btn btn-outline-danger fw-bold btn-full" onclick="removeMissionStop(' + rowIndex + ')">🗑 Xóa khỏi lộ trình</button>' : '') +
               '</div>' +
               '<div id="missionApPanel_' + rowIndex + '" class="d-none mb-2 p-2 bg-light border rounded" onclick="event.stopPropagation()">' +
                 buildMissionApPanel(rowIndex, c, loc) +

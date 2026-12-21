@@ -62,6 +62,41 @@
     #toast-container { display: flex; flex-direction: column; gap: 8px; align-items: flex-end; max-width: min(360px, calc(100vw - 16px)); pointer-events: none; }
     #toast-container .toast { width: 100%; pointer-events: auto; animation: missionToastIn .22s ease-out; }
     @keyframes missionToastIn { from { transform: translateY(14px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+    /* --- Card nhiệm vụ: ưu tiên đọc tên khách trên mobile --- */
+    .route-head-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .route-order { font-weight: 800; color: #0d3b8f; font-size: 13px; white-space: nowrap; }
+    .route-name-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+    .route-name { font-size: 15.5px; font-weight: 800; color: #0d3b8f; line-height: 1.28; overflow-wrap: anywhere; word-break: break-word; }
+    .route-address-head { color: #24476c; font-size: 12.5px; font-weight: 600; line-height: 1.4; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .route-badges-head { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 5px; }
+    .route-open-btn { margin-left: auto; min-height: 34px; padding: 3px 10px; border-radius: 8px; border: 1px solid #cfe0ff; background: #f2f7ff; color: #0d6efd; font-weight: 700; font-size: 12px; white-space: nowrap; }
+    .route-delete-btn { min-height: 34px; padding: 3px 9px; border-radius: 8px; border: 1px solid #f1c2c7; background: #fff5f6; color: #b02a37; font-weight: 700; font-size: 12px; white-space: nowrap; }
+    .route-detail { border-top: 1px dashed #e2e8f0; margin-top: 8px; padding-top: 8px; }
+    .route-kpi-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 8px 0; }
+    .route-kpi-item { background: #f8fafc; border: 1px solid #e9eef5; border-radius: 8px; padding: 6px 8px; min-width: 0; }
+    .route-kpi-item .k-label { display: block; font-size: 10.5px; color: #64748b; font-weight: 700; }
+    .route-kpi-item .k-value { display: block; font-size: 13px; font-weight: 800; color: #1e293b; overflow-wrap: anywhere; }
+    .route-info-box { background: #f8fafc; border: 1px solid #e9eef5; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+    .route-info-box .info-line { font-size: 12.5px; color: #334155; line-height: 1.5; margin-bottom: 2px; overflow-wrap: anywhere; }
+    .route-action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px; }
+    .route-action-grid .btn { min-height: 42px; font-size: 13px; font-weight: 700; display: flex; align-items: center; justify-content: center; text-align: center; white-space: normal; line-height: 1.2; }
+    .route-action-grid .btn-full { grid-column: 1 / -1; }
+    .route-photo-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+    .route-photo-actions .btn { min-height: 38px; font-size: 12.5px; font-weight: 700; display: flex; align-items: center; justify-content: center; text-align: center; white-space: normal; line-height: 1.2; }
+    .mission-gps-row input { min-width: 0; flex: 1 1 110px; }
+
+    @media (max-width: 767.98px) {
+      body { padding: 6px; }
+      .mission-map { height: 280px; }
+      .route-item { padding: 10px; }
+      .route-name { font-size: 16px; }
+      .route-address-head { font-size: 12px; }
+      .route-badge-alt { width: 24px; height: 24px; font-size: 11px; }
+      .route-photo-thumb-wrap { width: 84px; height: 84px; }
+      .mission-shell .mission-card.p-2 { padding: 8px !important; }
+      .mission-gps-row { flex-wrap: wrap; }
+    }
   </style>
 </head>
 <body>
