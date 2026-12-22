@@ -39,7 +39,8 @@
     countdownTimer: null,
     checkedTodayOpen: true,
     checkedTodayStops: [],
-    history: { yesterday: createHistoryBucket(), dayBefore: createHistoryBucket() }
+    history: { yesterday: createHistoryBucket(), dayBefore: createHistoryBucket() },
+    historyMonthRows: {}
   };
 
   function createHistoryBucket() {
@@ -309,10 +310,22 @@
     };
   }
 
-  function hasCheckedToday(customer) {
+  function getCheckDateKey(customer) {
     var checkDate = parseDate(getField(customer, ['Check_Time']));
-    if (!isSameToday(checkDate)) return false;
-    return true;
+    return checkDate ? formatDateKey(checkDate) : '';
+  }
+
+  function isCheckedOnDate(customer, dateKey) {
+    if (!dateKey) return false;
+    return getCheckDateKey(customer) === dateKey;
+  }
+
+  function todayKey() {
+    return formatDateKey(dateOnly(new Date()));
+  }
+
+  function hasCheckedToday(customer) {
+    return isCheckedOnDate(customer, todayKey());
   }
 
   function applyPaymentPeriodsToRows(rows, periodsData) {
@@ -469,9 +482,9 @@
       var byRow = {};
       state.allData.forEach(function (c, idx) { byRow[String(getCustomerRowIndex(c, idx + 2))] = c; });
       ensureMissionLocationMaps();
+      var restoreTodayKey = todayKey();
       var restoredStops = saved.stops.map(function (s) {
-        var fresh = byRow[String(s.rowIndex)];
-        if (fresh) {
+        var fresh = byRow[String(s.rowIndex)];        if (fresh) {
           s.customer = fresh;
           var freshLoc = (state.locationByIndex || {})[s.rowIndex];
           if (freshLoc) {
@@ -481,7 +494,9 @@
           }
         }
         s.plannedTime = s.plannedTimeMs ? new Date(s.plannedTimeMs) : null;
-        if (s.checkedToday == null) s.checkedToday = false;
+        // Ưu tiên thời gian Check_Time thực tế trong dữ liệu, không tin cờ đã lưu trong tuyến.
+        if (fresh) s.checkedToday = isCheckedOnDate(fresh, restoreTodayKey);
+        else if (s.checkedToday == null) s.checkedToday = false;
         if (s.score == null) s.score = 0;
         if (s.routeScore == null) s.routeScore = s.score;
         if (s.checkedToday) {
@@ -1646,6 +1661,7 @@
   }
 
   function renderMissionStats() {
+    applyCheckedTodayFromData();
     var stops = state.stops || [];
     var activeStops = stops.filter(function (s) { return !s.checkedToday; });
     var newCount = activeStops.filter(function (s) { return s.isNew; }).length;
@@ -2117,40 +2133,44 @@
     if (item && typeof item.scrollIntoView === 'function') item.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
+  // Danh sách "đã check hôm nay" lấy theo thời gian Check_Time của TOÀN BỘ khách,
+  // không phụ thuộc khách có nằm trong tuyến hay không.
+  function buildCheckedStopFromCustomer(c, rowIndex, stop, context) {
+    if (!stop) stop = buildMissionStopFromCustomer(c, rowIndex, context);
+    stop.customer = c;
+    stop.rowIndex = rowIndex;
+    stop.checkedToday = true;
+    stop.typeLabel = '✅ Đã check hôm nay';
+    stop.colorClass = 'route-label-checked';
+    stop.order = '';
+    stop.plannedTime = null;
+    stop.plannedText = 'Đã check';
+    stop.hamletStopCount = 1;
+    if (!stop.loc) stop.loc = (state.locationByIndex || {})[rowIndex] || null;
+    if (stop.loc) ensureLocGpsExtra(stop.loc, c);
+    return stop;
+  }
+
   function getCheckedTodayStops() {
-    var result = [];
-    var seen = {};
-    (state.stops || []).forEach(function (s) {
-      if (!s.checkedToday) return;
-      var key = Number(s.rowIndex);
-      if (seen[key]) return;
-      seen[key] = true;
-      s.typeLabel = '✅ Đã check hôm nay';
-      s.colorClass = 'route-label-checked';
-      s.order = '';
-      s.plannedTime = null;
-      s.plannedText = 'Đã check';
-      s.hamletStopCount = 1;
-      if (s.loc) ensureLocGpsExtra(s.loc, s.customer);
-      result.push(s);
-    });
+    var key = todayKey();
+    ensureMissionLocationMaps();
+    var stopByRow = {};
+    (state.stops || []).forEach(function (s) { stopByRow[Number(s.rowIndex)] = s; });
     var context = buildCoverageContext();
+    var entries = [];
+    var seen = {};
     (state.allData || []).forEach(function (c, idx) {
       var rowIndex = getCustomerRowIndex(c, idx + 2);
       if (seen[rowIndex]) return;
-      if (!hasCheckedToday(c)) return;
+      if (!isCheckedOnDate(c, key)) return;
       seen[rowIndex] = true;
-      var stop = buildMissionStopFromCustomer(c, rowIndex, context);
-      stop.checkedToday = true;
-      stop.typeLabel = '✅ Đã check hôm nay';
-      stop.colorClass = 'route-label-checked';
-      stop.order = '';
-      stop.plannedTime = null;
-      stop.plannedText = 'Đã check';
-      stop.hamletStopCount = 1;
-      result.push(stop);
+      entries.push({
+        stop: buildCheckedStopFromCustomer(c, rowIndex, stopByRow[rowIndex], context),
+        time: parseDate(getField(c, ['Check_Time']))
+      });
     });
-    return result;
+    entries.sort(function (a, b) { return (b.time ? b.time.getTime() : 0) - (a.time ? a.time.getTime() : 0); });
+    return entries.map(function (e) { return e.stop; });
   }
 
   function renderMissionStopCard(stop, inCheckedRegion) {
@@ -2296,9 +2316,21 @@
       '</div>';
   }
 
+  function applyCheckedTodayFromData() {
+    var key = todayKey();
+    var byRow = {};
+    (state.allData || []).forEach(function (c, idx) { byRow[getCustomerRowIndex(c, idx + 2)] = c; });
+    (state.stops || []).forEach(function (s) {
+      var c = byRow[Number(s.rowIndex)] || s.customer;
+      if (c) s.customer = c;
+      s.checkedToday = !!c && isCheckedOnDate(c, key);
+    });
+  }
+
   function renderMissionList() {
     var listEl = document.getElementById('missionList');
     var checkedEl = document.getElementById('missionCheckedTodayList');
+    applyCheckedTodayFromData();
     var stops = state.stops || [];
     var activeStops = stops.filter(function (s) { return !s.checkedToday; });
     var checkedStops = getCheckedTodayStops();
@@ -2338,6 +2370,7 @@
 
   function resetMissionHistory() {
     state.history = { yesterday: createHistoryBucket(), dayBefore: createHistoryBucket() };
+    state.historyMonthRows = {};
     renderMissionHistorySections();
   }
 
@@ -2414,14 +2447,43 @@
       '</div>';
   }
 
-  function buildLocalHistoryItems(dateKey) {
+  function historyIdentity(customer) {
+    var contract = normalizeContract(getField(customer, ['so_hd']));
+    if (contract) return 'hd:' + contract;
+    var cif = normalizeContract(getField(customer, ['CIF_CODE', 'CIF']));
+    if (cif) return 'cif:' + cif;
+    return 'nm:' + normalizeCustomerName(getField(customer, ['Ten_khach_hang']));
+  }
+
+  function monthKeyFromDateKey(dateKey) {
+    var parts = String(dateKey || '').split('-');
+    if (parts.length !== 3) return '';
+    return parts[1] + parts[0];
+  }
+
+  // Check_Time nằm theo kỳ, nên ngày hôm qua/hôm kia rơi sang kỳ khác vẫn phải thấy.
+  function fetchHistoryMonthRows(monthKey) {
+    if (!state.historyMonthRows) state.historyMonthRows = {};
+    if (state.historyMonthRows[monthKey]) return Promise.resolve(state.historyMonthRows[monthKey]);
+    if (!window.F88_API || typeof window.F88_API.fetch !== 'function') return Promise.resolve([]);
+    return window.F88_API.fetch('getData', { month: monthKey }).then(function (res) {
+      var rows = res && Array.isArray(res.data) ? res.data : [];
+      state.historyMonthRows[monthKey] = rows;
+      return rows;
+    }).catch(function () { return []; });
+  }
+
+  function buildLocalHistoryItems(dateKey, rows, keyPrefix, taken) {
     var list = [];
     var seen = {};
-    (state.allData || []).forEach(function (c, idx) {
+    (rows || state.allData || []).forEach(function (c, idx) {
       var d = parseDate(getField(c, ['Check_Time']));
       if (!d || formatDateKey(d) !== dateKey) return;
+      var identity = historyIdentity(c);
+      if (taken && taken[identity]) return;
+      if (taken) taken[identity] = true;
       var rowIndex = getCustomerRowIndex(c, idx + 2);
-      var key = 'r:' + rowIndex;
+      var key = (keyPrefix || 'r:') + rowIndex;
       if (seen[key]) return;
       seen[key] = true;
       list.push({
@@ -2440,14 +2502,7 @@
     return list;
   }
 
-  function matchHistoryRecordToCustomer(rec, monthKey) {
-    var rows = state.allData || [];
-    if (rec.monthTab && normalizeMonthKey(rec.monthTab) === monthKey && Number(rec.rowIndex) > 0) {
-      for (var i = 0; i < rows.length; i++) {
-        var rIdx = getCustomerRowIndex(rows[i], i + 2);
-        if (rIdx === Number(rec.rowIndex)) return { customer: rows[i], rowIndex: rIdx };
-      }
-    }
+  function matchRowsForHistoryRecord(rows, rec) {
     var contract = normalizeContract(rec.soHd);
     if (contract) {
       for (var ci = 0; ci < rows.length; ci++) {
@@ -2473,6 +2528,27 @@
         }
       });
       if (matches.length === 1) return matches[0];
+    }
+    return null;
+  }
+
+  function matchHistoryRecordToCustomer(rec, monthKey) {
+    var rows = state.allData || [];
+    if (rec.monthTab && normalizeMonthKey(rec.monthTab) === monthKey && Number(rec.rowIndex) > 0) {
+      for (var i = 0; i < rows.length; i++) {
+        var rIdx = getCustomerRowIndex(rows[i], i + 2);
+        if (rIdx === Number(rec.rowIndex)) return { customer: rows[i], rowIndex: rIdx };
+      }
+    }
+    var hit = matchRowsForHistoryRecord(rows, rec);
+    if (hit) return hit;
+    var recMonth = normalizeMonthKey(rec.monthTab || '');
+    var loaded = state.historyMonthRows || {};
+    var keys = Object.keys(loaded);
+    for (var k = 0; k < keys.length; k++) {
+      if (recMonth && keys[k] !== recMonth) continue;
+      hit = matchRowsForHistoryRecord(loaded[k] || [], rec);
+      if (hit) return hit;
     }
     return null;
   }
@@ -2561,33 +2637,43 @@
     h.source = '';
     h.dateKey = dateKey;
     renderMissionHistorySections();
-    var localItems = buildLocalHistoryItems(dateKey);
+    var dataMonthKey = monthKeyFromDateKey(dateKey) || monthKey;
+    var taken = {};
+    var localItems = buildLocalHistoryItems(dateKey, state.allData, 'r:', taken);
     var apiPromise;
     if (window.F88_API && typeof window.F88_API.fetch === 'function') {
-      apiPromise = window.F88_API.fetch('getCheckHistory', { month: monthKey, dates: dateKey }).catch(function (err) {
+      apiPromise = window.F88_API.fetch('getCheckHistory', { dates: dateKey }).catch(function (err) {
         console.warn('Không tải được lịch sử check:', err);
         return { success: false, records: [] };
       });
     } else {
       apiPromise = Promise.resolve({ success: false, records: [] });
     }
-    apiPromise.then(function (res) {
+    // Ngày hôm qua/hôm kia thuộc kỳ khác thì quét thêm Check_Time của kỳ đó.
+    var extraPromise = dataMonthKey !== monthKey
+      ? fetchHistoryMonthRows(dataMonthKey).then(function (rows) {
+          return buildLocalHistoryItems(dateKey, rows, 'k' + dataMonthKey + ':r:', taken);
+        })
+      : Promise.resolve([]);
+    Promise.all([apiPromise, extraPromise]).then(function (results) {
       if (state.selectedMonth !== monthKey || state.history[type] !== h) return;
+      var res = results[0] || {};
+      var extraItems = Array.isArray(results[1]) ? results[1] : [];
       var apiOk = !!(res && res.success !== false && Array.isArray(res.records));
       var apiRecords = apiOk ? res.records : [];
-      var items = mergeHistoryItems(apiRecords, localItems, monthKey, dateKey);
+      var items = mergeHistoryItems(apiRecords, localItems.concat(extraItems), monthKey, dateKey);
       h.items = items;
       h.loaded = true;
       h.loading = false;
       var hasLocalOnly = items.some(function (it) { return !it.fromApi; });
       if (apiOk && apiRecords.length) {
         h.source = hasLocalOnly ? 'local' : 'api';
-        if (hasLocalOnly) h.note = 'Một phần khách chỉ có trong Check_Time của kỳ hiện tại (chưa có bản ghi lịch sử trên máy chủ).';
+        if (hasLocalOnly) h.note = 'Một phần khách chỉ thấy qua Check_Time trên máy (chưa có bản ghi lịch sử trên máy chủ).';
       } else {
         h.source = 'local';
         h.note = apiOk
-          ? 'Máy chủ chưa có bản ghi lịch sử cho ngày này – đang hiển thị theo Check_Time của kỳ hiện tại (nếu có).'
-          : 'Chưa tải được lịch sử từ máy chủ (cần triển khai lại Apps Script để lưu lịch sử check) – đang hiển thị theo Check_Time của kỳ hiện tại.';
+          ? 'Máy chủ chưa có bản ghi lịch sử cho ngày này – đang hiển thị theo Check_Time của các kỳ đã tải.'
+          : 'Chưa tải được lịch sử từ máy chủ (cần triển khai lại Apps Script để lưu lịch sử check) – đang hiển thị theo Check_Time của các kỳ đã tải.';
       }
       renderMissionHistorySections();
     }).catch(function (err) {
@@ -2597,7 +2683,7 @@
       h.loaded = true;
       h.loading = false;
       h.source = 'local';
-      h.note = 'Không tải được lịch sử – đang hiển thị theo Check_Time của kỳ hiện tại (nếu có).';
+      h.note = 'Không tải được lịch sử – đang hiển thị theo Check_Time của các kỳ đã tải.';
       renderMissionHistorySections();
     });
   }
@@ -2609,6 +2695,7 @@
       state.mapLayer = L.layerGroup().addTo(state.map);
     }
     var stops = state.stops || [];
+    applyCheckedTodayFromData();
     var activeStops = stops.filter(function (s) { return !s.checkedToday; });
     var checkedStops = getCheckedTodayStops();
     state.checkedTodayStops = checkedStops;
@@ -2769,8 +2856,8 @@
       item.classList.toggle('is-open', open);
       var detail = item.querySelector('.route-detail');
       if (detail) detail.classList.toggle('d-none', !open);
-      var chev = item.querySelector('.priority-chevron');
-      if (chev) chev.textContent = open ? '▴' : '▾';
+      var chev = item.querySelector('.route-open-btn');
+      if (chev) chev.textContent = open ? 'Thu gọn ▴' : 'Chi tiết ▾';
     });
   }
 
