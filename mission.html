@@ -13,6 +13,12 @@
     .mission-map { height: 360px; border-radius: 10px; overflow: hidden; border: 1px solid #e2e8f0; }
     .route-item { border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; background: #fff; margin-bottom: 8px; cursor: pointer; overflow: hidden; }
     .route-item .min-w-0 { min-width: 0; }
+    .mission-working-card { border-left: 4px solid #f59e0b; background: #fffdf5; }
+    .mission-working-card .route-item { background: #fff; }
+    .working-pin-check { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; color: #475569; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 999px; padding: 3px 9px; margin: 0; cursor: pointer; user-select: none; min-height: 26px; }
+    .working-pin-check input { width: 16px; height: 16px; margin: 0; accent-color: #f59e0b; cursor: pointer; }
+    .working-pin-check.is-on { background: #ffe9b3; border-color: #f59e0b; color: #92400e; }
+    .route-item.route-item-checked .working-pin-check { opacity: 1; }
     .route-address-line { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .route-item.is-open { border-color: #0d6efd; box-shadow: 0 0 0 2px rgba(13,110,253,.08); }
     .route-item.route-item-checked { opacity: .58; background: #f8f9fa; }
@@ -133,7 +139,17 @@
               <option value="0">Tất cả</option>
             </select>
           </div>
-          <div class="col-12 col-md-4 d-flex flex-column gap-1 justify-content-center">
+          <div class="col-12 col-md-5 d-flex flex-column gap-1 justify-content-center">
+            <div class="form-check mb-0">
+              <input class="form-check-input" type="checkbox" id="missionPreferHamlet" checked onchange="onMissionGomToggle()" />
+              <label class="form-check-label small fw-bold" for="missionPreferHamlet">Ưu tiên trong Ấp</label>
+              <div class="small text-muted">Gom hết khách chưa check trong ấp của tuyến</div>
+            </div>
+            <div class="form-check mb-0">
+              <input class="form-check-input" type="checkbox" id="missionPreferCommune" onchange="onMissionGomToggle()" />
+              <label class="form-check-label small fw-bold" for="missionPreferCommune">Ưu tiên trong Xã</label>
+              <div class="small text-muted">Gom thêm khách chưa check ở các ấp khác cùng xã</div>
+            </div>
             <div class="form-check mb-0">
               <input class="form-check-input" type="checkbox" id="missionStartByGps" checked onchange="changeMissionSettings()" />
               <label class="form-check-label small fw-bold" for="missionStartByGps">Bắt đầu bằng GPS hiện tại</label>
@@ -143,12 +159,13 @@
               <label class="form-check-label small fw-bold" for="missionIncludeUpcomingAppt">Check trước ngày hẹn</label>
             </div>
           </div>
-          <div class="col-12 col-md-6 d-flex flex-column gap-1">
+          <div class="col-12 col-md-5 d-flex flex-column gap-1">
             <button type="button" id="missionStartRouteBtn" class="btn btn-primary btn-sm fw-bold w-100" onclick="startMissionRoute()">🚀 Lập tuyến</button>
             <button type="button" id="missionReplanBtn" class="btn btn-warning btn-sm fw-bold w-100" onclick="replanMissionRoute()">🔄 Lập lại tuyến</button>
           </div>
         </div>
         <div class="small text-secondary mt-1">Tuyến được chia đều theo các mốc ấp đầu / giữa trưa / kết thúc nếu được chọn (không chọn mốc nào thì đi theo tuyến gần nhất).</div>
+        <div class="small text-secondary" id="missionGomNote"></div>
         <div class="row g-2 mt-2">
           <div class="col-12 col-md-4">
             <label class="form-label-sm">Ấp bắt đầu</label>
@@ -189,6 +206,18 @@
         <div class="col-12 border-top pt-1 fw-normal small" id="missionNextCheck">⏰ Chọn tuyến để xem giờ check kế tiếp.</div>
         <div class="col-12 fw-normal small text-secondary" id="missionApproxNote"></div>
       </div>
+    </div>
+
+    <div class="mission-card p-2 mb-2 mission-working-card d-none" id="missionWorkingCard">
+      <div class="d-flex justify-content-between align-items-center gap-2 flex-wrap">
+        <div class="fw-bold text-warning-emphasis">🎯 Đang làm việc (<span id="missionWorkingCount">0</span>)</div>
+        <div class="d-flex gap-1">
+          <button type="button" id="missionWorkingToggleBtn" class="btn btn-outline-secondary btn-sm fw-bold" onclick="toggleMissionWorkingOpen()">▴ Thu gọn</button>
+          <button type="button" class="btn btn-outline-danger btn-sm fw-bold" onclick="clearMissionWorkingList()">🧹 Xóa hết</button>
+        </div>
+      </div>
+      <div class="small text-secondary mt-1">Danh sách ghim riêng — thứ tự tuyến bên dưới và bản đồ không đổi. Tích <b>🎯 Đang làm</b> ở bất kỳ thẻ khách nào (tuyến, đã check, marker trên bản đồ) để thêm/bỏ.</div>
+      <div id="missionWorkingBody" class="mt-2"><div id="missionWorkingList"></div></div>
     </div>
 
     <div class="mission-card p-2 mb-2">
