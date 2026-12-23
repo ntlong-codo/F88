@@ -1229,16 +1229,13 @@ function filterData() {
 
     if (isRegularFilterActive) {
       if (selectedCheck) {
-        const checkValue = String(customer.Check_GPS || customer['Check_GPS'] || '').trim();
-        const checkAoValue = String(customer.Check_Ao || customer['Check_Ao'] || '').trim();
-        const isChecked = checkValue !== '' || checkAoValue !== '';
-        const isGpsChecked = checkValue.toLowerCase().indexOf('gps') !== -1;
-        const isAoChecked = checkAoValue.toLowerCase().indexOf('áo') !== -1 || checkAoValue.toLowerCase().indexOf('ao') !== -1;
+        const checkState = getCustomerCheckState(customer);
+        const isChecked = checkState.hasGps || checkState.hasAo;
 
         if (selectedCheck === 'ChuaCheck' && isChecked) return false;
         if (selectedCheck === 'DaCheck' && !isChecked) return false;
-        if (selectedCheck === 'DaCheckGps' && !isGpsChecked) return false;
-        if (selectedCheck === 'DaCheckAo' && !isAoChecked) return false;
+        if (selectedCheck === 'DaCheckGps' && !checkState.hasGps) return false;
+        if (selectedCheck === 'DaCheckAo' && !checkState.onlyAo) return false;
       }
 
       if (selectedGpsType && selectedGpsType !== 'all') {
@@ -1278,15 +1275,12 @@ function filterData() {
     }
 
     if (isGpsFilterActive) {
-      const checkValue = String(customer.Check_GPS || customer['Check_GPS'] || '').trim();
-      const checkAoValue = String(customer.Check_Ao || customer['Check_Ao'] || '').trim();
-      const isChecked = checkValue !== '' || checkAoValue !== '';
-      const isGpsChecked = checkValue.toLowerCase().indexOf('gps') !== -1;
-      const isAoChecked = checkAoValue.toLowerCase().indexOf('áo') !== -1 || checkAoValue.toLowerCase().indexOf('ao') !== -1;
+      const gpsCheckState = getCustomerCheckState(customer);
+      const isChecked = gpsCheckState.hasGps || gpsCheckState.hasAo;
 
       if (gpsFilterCheckState === 'ChuaCheck' && isChecked) return false;
-      if (gpsFilterCheckState === 'DaCheckGps' && !isGpsChecked) return false;
-      if (gpsFilterCheckState === 'DaCheckAo' && !isAoChecked) return false;
+      if (gpsFilterCheckState === 'DaCheckGps' && !gpsCheckState.hasGps) return false;
+      if (gpsFilterCheckState === 'DaCheckAo' && !gpsCheckState.onlyAo) return false;
       if (gpsFilterCheckState === 'DaCheck' && !isChecked) return false;
 
       if (gpsFilterType && gpsFilterType !== 'all') {
@@ -1395,6 +1389,15 @@ function updateStats(data) {
   }
 }
 
+function getCustomerCheckState(customer) {
+  if (window.F88Check && typeof window.F88Check.getInfo === 'function') return window.F88Check.getInfo(customer);
+  const hasGps = String((customer && customer.Check_GPS) || '').trim() !== '';
+  const hasAo = String((customer && customer.Check_Ao) || '').trim() !== '';
+  const hasMain = String((customer && customer.GPS_Chinh) || '').trim() !== '';
+  const isReal = hasGps || hasMain;
+  return { hasGps: hasGps, hasAo: hasAo, isReal: isReal, houseFound: isReal, onlyAo: hasAo && !isReal, typeText: isReal ? 'GPS thật' : (hasAo ? 'Ảo' : '') };
+}
+
 function getCustomerMonthlyCheckCount(customer) {
   if (!customer) return 0;
   const raw = customer.So_lan_check ?? customer['So_lan_check'] ?? customer.solancheck ?? customer['solancheck'] ?? 0;
@@ -1415,7 +1418,7 @@ function computeTargetStats(rows) {
   list.forEach((customer) => {
     const count = getCustomerMonthlyCheckCount(customer);
     if (count > 0) checkedCustomers += 1;
-    totalChecks += count;
+    totalChecks += Math.min(count, 2);
   });
   const coverageTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 0.95) : 0;
   const spinTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 1.5) : 0;
@@ -3242,8 +3245,10 @@ function buildCustomerCardHtml(customer, index) {
   const checkCount = Number(customer.So_lan_check ?? customer['So_lan_check'] ?? 0) || 0;
   const checkedToday = hasCheckedToday(customer);
   const planTodayPending = isPlannedTodayPending(customer);
-  const checkGps = String(customer.Check_GPS || customer['Check_GPS'] || '').trim();
-  const checkAo = String(customer.Check_Ao || customer['Check_Ao'] || '').trim();
+  const checkState = getCustomerCheckState(customer);
+  const checkBadgeHtml = checkState.isReal
+    ? '<span class="badge bg-success text-white border border-success" title="Đã có check GPS nên luôn tính là thật, kể cả các lần check ảo sau này">📍 GPS thật · 🏠 Đã tìm ra nhà</span>'
+    : (checkState.hasAo ? '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">🛡️ Check ảo</span>' : '');
   const currentMonth = window.appState.selectedMonth || document.getElementById('filterMonth')?.value || document.getElementById('gpsFilterMonth')?.value || 'Tất cả';
   const summaryAddress = [customer.WARD_HO_KHAU || customer['WARD_HO_KHAU'], customer.WARD_TAM_TRU || customer['WARD_TAM_TRU']].filter(Boolean).join(' • ');
   const shopName = customer.SHOPNAME || customer['SHOPNAME'] || '';
@@ -3262,8 +3267,8 @@ function buildCustomerCardHtml(customer, index) {
   const customerPhotoCount = customerPhotos.length;
   const customerPhoto = customerPhotos[0] || '';
   let rowClass = '';
-  if (checkAo.toLowerCase().indexOf('ao') !== -1 || checkAo.toLowerCase().indexOf('áo') !== -1) rowClass = 'row-check-ao';
-  if (checkGps.toLowerCase().indexOf('gps') !== -1) rowClass = 'row-check-gps';
+  if (checkState.onlyAo) rowClass = 'row-check-ao';
+  if (checkState.hasGps) rowClass = 'row-check-gps';
   if (checkedToday) rowClass += ' row-checked-today';
   const collapseId = 'collapseCard_' + rowIndex;
   const infoCollapseId = 'infoCard_' + rowIndex;
@@ -3307,6 +3312,7 @@ function buildCustomerCardHtml(customer, index) {
           <div class="d-flex align-items-center gap-1 flex-wrap mb-1">
             ${checkedToday ? '<span class="badge bg-success text-white border border-success">✓ hôm nay</span>' : ''}
             <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ${checkCount} lần</span>
+            ${checkBadgeHtml}
             ${overdueRaw > 0 ? `<span class="badge bg-danger-subtle text-danger border border-danger-subtle">⏰ ${escapeHtml(ngayQuaHan)}</span>` : '<span class="badge bg-light text-secondary border border-secondary-subtle">⏰ ---</span>'}
             ${principalDebt > 0 ? `<span class="badge bg-danger text-white">💰 ${escapeHtml(formatMoneyVnd(principalDebt))}${isMbBank ? ' MB+5%' : ''}</span>` : ''}
             ${insight.isLowPriority ? '<span class="badge bg-secondary text-white">⬇️ Ưu tiên thấp (≤2 kỳ)</span>' : ''}
@@ -3809,6 +3815,7 @@ async function doQuickCheckAo(rowIndex, soHd) {
   patchSheetCacheRow(rowIndex, checkPatch);
   refreshSingleCustomerCard(rowIndex);
   showToast('Đang check áo...', 'primary');
+  const keepReal = getCustomerCheckState(existing).isReal;
 
   const updatePayload = {
     rowIndex: Number(rowIndex),
@@ -3826,7 +3833,7 @@ async function doQuickCheckAo(rowIndex, soHd) {
   try {
     await window.F88_API.post('updateCustomer', updatePayload);
     await window.F88_API.post('recordCheckMonth', checkPayload);
-    showToast('Đã check áo thành công', 'success');
+    showToast('Đã check áo thành công' + (keepReal ? ' • khách vẫn 📍GPS thật / 🏠đã tìm ra nhà' : ''), 'success');
   } catch (error) {
     console.error(error);
     if (window.F88Offline && window.F88Offline.isNetworkError(error)) {

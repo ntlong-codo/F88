@@ -293,20 +293,21 @@
     return count;
   }
 
+  // Check GPS ở kỳ nào cũng có giá trị vĩnh viễn: lần sau check ảo thì khách vẫn là "thật" và "đã tìm ra nhà".
   function getCustomerCheckTypeInfo(customer) {
-    var checkGps = toText(getField(customer, ['Check_GPS']));
-    var checkAo = toText(getField(customer, ['Check_Ao']));
-    var hasAo = checkAo !== '';
-    var hasGps = checkGps !== '';
+    var hasAo = toText(getField(customer, ['Check_Ao'])) !== '';
+    var shared = (window.F88Check && typeof window.F88Check.getInfo === 'function') ? window.F88Check.getInfo(customer) : null;
+    var isReal = toText(getField(customer, ['Check_GPS', 'GPS_Chinh', 'Gps_Uu_Tien'])) !== '' || !!(shared && shared.isReal);
+    if (shared) hasAo = hasAo || shared.hasAo;
     var total = getCustomerCheckCount(customer);
-    var parts = [];
-    if (hasAo) parts.push('Ảo');
-    if (hasGps) parts.push('GPS thật');
     return {
       total: total,
       hasAo: hasAo,
-      hasGps: hasGps,
-      typeText: parts.join(' + ')
+      hasGps: isReal,
+      isReal: isReal,
+      houseFound: isReal,
+      onlyAo: hasAo && !isReal,
+      typeText: isReal ? (hasAo ? 'GPS thật (có check ảo kèm)' : 'GPS thật') : (hasAo ? 'Ảo' : '')
     };
   }
 
@@ -871,7 +872,7 @@
     rows.forEach(function (c) {
       var n = getCustomerCheckCount(c);
       if (n > 0) checked += 1;
-      totalChecks += n;
+      totalChecks += Math.min(n, 2);
     });
     var covTarget = total > 0 ? Math.ceil(total * 0.95) : 0;
     var spinTarget = total > 0 ? Math.ceil(total * 1.5) : 0;
@@ -2268,8 +2269,8 @@
           '<div class="route-address-head" title="' + escapeHtml(shortAddress) + '">📍 ' + escapeHtml(shortAddress) + '</div>' +
           '<div class="route-badges-head">' +
             '<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle">📊 ' + checkInfo.total + ' lần check</span>' +
-            (checkInfo.hasAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
-            (checkInfo.hasGps ? '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">📍 GPS thật</span>' : '') +
+            (checkInfo.onlyAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
+            (checkInfo.hasGps ? '<span class="badge bg-success text-white">📍 GPS thật · 🏠 Đã tìm ra nhà</span>' : '') +
             ((!checkInfo.hasAo && !checkInfo.hasGps && checkInfo.total > 0) ? '<span class="badge bg-light text-dark border">❔ Chưa rõ ảo/thật</span>' : '') +
             (noteText ? '<span class="text-secondary small text-truncate" style="max-width:200px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
             (!inCheckedRegion ? '<button type="button" class="route-delete-btn ms-auto" title="Xóa khách khỏi lộ trình" onclick="event.stopPropagation(); removeMissionStop(' + rowIndex + ')">🗑 Xóa</button>' : '') +
@@ -2308,6 +2309,9 @@
               '</div>' +
               '<div id="missionClassifyPanel_' + rowIndex + '" class="d-none mb-2 p-2 bg-light border rounded" onclick="event.stopPropagation()">' +
                 '<div class="small fw-bold text-secondary mb-1">🏷️ Phân loại khách hàng (chọn để cập nhật):</div>' +
+                (checkInfo.houseFound && toText(getField(c, ['Trang_thai_tim_nha'])) !== 'Gặp khách hàng'
+                  ? '<div class="small text-primary mb-1">🏠 Đã có check GPS nên vẫn tính là thật và đã tìm ra nhà' + (toText(getField(c, ['Check_Ao'])) ? ' (các lần check ảo sau không hạ trạng thái)' : '') + '.</div>'
+                  : '') +
                 '<div class="row g-2">' + buildMissionClassifySelects(c, rowIndex) + '</div>' +
               '</div>' +
             '</div>' +
@@ -2423,13 +2427,14 @@
       var xa = toText(getField(c, ['WARD_HO_KHAU'])) || toText(getField(c, ['WARD_TAM_TRU']));
       addr = [ap, xa].filter(Boolean).join(' • ');
     }
-    var checkInfo = c ? getCustomerCheckTypeInfo(c) : { total: 0, hasAo: false, hasGps: false };
+    var checkInfo = c ? getCustomerCheckTypeInfo(c) : { total: 0, hasAo: false, hasGps: false, onlyAo: false, typeText: '' };
     var histType = toText(item.type).toUpperCase();
-    var hasHistGps = histType.indexOf('GPS') !== -1;
-    var hasHistAo = histType.indexOf('AO') !== -1;
+    var dayGps = histType.indexOf('GPS') !== -1;
+    var dayAo = histType.indexOf('AO') !== -1;
+    var everReal = checkInfo.hasGps;
     var typeBadges = '';
-    if (hasHistGps) typeBadges += '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">🛰️ GPS thật</span>';
-    if (hasHistAo) typeBadges += '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>';
+    if (dayGps || everReal) typeBadges += '<span class="badge bg-success text-white">🛰️ GPS thật · 🏠 Đã tìm ra nhà</span>';
+    if (dayAo && !dayGps) typeBadges += '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ hôm đó check ảo</span>';
     if (!typeBadges && checkInfo.typeText) typeBadges += '<span class="badge bg-light text-dark border">' + escapeHtml(checkInfo.typeText) + '</span>';
     return '' +
       '<div class="history-item">' +
@@ -2995,7 +3000,8 @@
       window.F88_API.post('updateCustomer', updatePayload).then(function () {
         return window.F88_API.post('recordCheckMonth', checkPayload);
       }).then(function () {
-        showToast('Đã check ' + (type === 'GPS' ? 'GPS' : 'áo') + ' khách ' + stop.name + ' – tự chuyển khách kế tiếp.', 'success');
+        var keepReal = type !== 'GPS' && getCustomerCheckTypeInfo(customer).hasGps;
+        showToast('Đã check ' + (type === 'GPS' ? 'GPS' : 'áo') + ' khách ' + stop.name + (keepReal ? ' • vẫn giữ 📍GPS thật / 🏠đã tìm ra nhà' : '') + ' – tự chuyển khách kế tiếp.', 'success');
         advanceMissionAfterCheck(previousOrder, target);
       }).catch(function (error) {
         console.error(error);

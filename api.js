@@ -686,6 +686,63 @@
 })();
 
 (function () {
+  var NEGATIVE = ['-', '--', '0', 'null', 'none', 'ko', 'không', 'chưa', 'chưa check', 'chua'];
+
+  function pick(row, names) {
+    if (!row) return '';
+    for (var i = 0; i < names.length; i++) {
+      var value = row[names[i]];
+      if (value !== undefined && value !== null && String(value).trim() !== '') return String(value).trim();
+    }
+    return '';
+  }
+
+  function markAsChecked(value) {
+    if (!value) return false;
+    var text = value.toLowerCase().replace(/\s+/g, ' ');
+    for (var i = 0; i < NEGATIVE.length; i++) {
+      if (text === NEGATIVE[i]) return false;
+    }
+    return true;
+  }
+
+  function hasGpsCheck(row) {
+    return markAsChecked(pick(row, ['Check_GPS', 'check_gps', 'CheckGps', 'gps_check']));
+  }
+
+  function hasAoCheck(row) {
+    return markAsChecked(pick(row, ['Check_Ao', 'check_ao', 'CheckAo', 'ao_check']));
+  }
+
+  // GPS_Chinh chỉ được ghi kèm một lần check GPS, nên nó là dấu vết giữ qua các kỳ tháng.
+  function hasMainGps(row) {
+    return markAsChecked(pick(row, ['GPS_Chinh', 'gps_chinh', 'GPSChinh', 'Gps_Uu_Tien', 'gps_uu_tien']));
+  }
+
+  // Có check GPS là giữ vĩnh viễn: về sau check ảo thì khách vẫn tính là thật và đã tìm ra nhà.
+  function getInfo(row) {
+    var hasGps = hasGpsCheck(row);
+    var hasAo = hasAoCheck(row);
+    var real = hasGps || hasMainGps(row);
+    return {
+      hasGps: hasGps,
+      hasAo: hasAo,
+      isReal: real,
+      houseFound: real,
+      onlyAo: hasAo && !real,
+      typeText: real ? (hasGps ? (hasAo ? 'GPS thật + ảo' : 'GPS thật') : 'GPS thật (kỳ trước)') : (hasAo ? 'Ảo' : '')
+    };
+  }
+
+  window.F88Check = {
+    getInfo: getInfo,
+    hasGpsCheck: hasGpsCheck,
+    hasAoCheck: hasAoCheck,
+    hasMainGps: hasMainGps
+  };
+})();
+
+(function () {
   var PHOTO_PREFIX = 'f88_customer_photo_';
   var MAX_PHOTOS = 12;
 

@@ -1665,7 +1665,7 @@ function computeMapTargetStats(rows) {
   list.forEach((customer) => {
     const count = getMapCustomerMonthlyCheckCount(customer);
     if (count > 0) checkedCustomers += 1;
-    totalChecks += count;
+    totalChecks += Math.min(count, 2);
   });
   const coverageTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 0.95) : 0;
   const spinTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 1.5) : 0;

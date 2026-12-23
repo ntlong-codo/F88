@@ -326,7 +326,7 @@
     list.forEach(function (customer) {
       var count = getCustomerMonthlyCheckCount(customer);
       if (count > 0) checkedCustomers += 1;
-      totalChecks += count;
+      totalChecks += Math.min(count, 2);
     });
     var coverageTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 0.95) : 0;
     var spinTarget = totalCustomers > 0 ? Math.ceil(totalCustomers * 1.5) : 0;
