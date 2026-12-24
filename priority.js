@@ -14,7 +14,9 @@
     pageSize: 20,
     lastListSignature: '',
     expandedRowIndex: null,
-    pendingPriorityResort: false
+    pendingPriorityResort: false,
+    caseMode: false,
+    caseMinScore: 0
   };
 
   var sourceState = {
@@ -698,6 +700,96 @@
     };
   }
 
+  // ── Điểm "tình trạng case" ─────────────────────────────────────────────
+  // Chỉ chấm trên dữ liệu có sẵn của tab kỳ (Note_case, Bucket, số kỳ đã đóng,
+  // tỷ lệ hoàn trả, ngày quá hạn, tiền đã thu, ngày thanh toán gần nhất, dư nợ, địa chỉ).
+  // KHÔNG dùng phân loại dropdown (KHN/tìm nhà/độ khó/xe/lý do khó), KHÔNG tính lượt check,
+  // hẹn hôm nay hay kế hoạch ngày — để lọc khách có khả năng đóng tiền theo hồ sơ.
+  var CASE_BUCKETS = { B1: 18, B2: 14, B3: 6, B4: -8, B5: -16 };
+
+  function evaluateCaseScore(customer) {
+    var profile = getProfileInfo(customer);
+    var insight = getCustomerPaymentInsight(customer);
+    var parts = [];
+    var score = 0;
+
+    function add(label, value) {
+      score += value;
+      parts.push({ label: label, value: value });
+    }
+
+    var note = profile.noteCase;
+    if (note === 'Paid/ptp tháng trước') add('💳 Paid/PTP tháng trước', 22);
+    else if (note === 'B3 New') add('🆕 B3 New', 6);
+    else if (note === 'Thuyên chuyển') add('🔁 Thuyên chuyển', 4);
+
+    var bucketKey = String(profile.bucket || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (CASE_BUCKETS.hasOwnProperty(bucketKey)) add('📦 ' + bucketKey, CASE_BUCKETS[bucketKey]);
+
+    var periods = insight.paidPeriods;
+    if (periods !== null && periods !== undefined) {
+      add('🧾 Đóng ' + periods + ' kỳ', periods >= 12 ? 16 : (periods >= 8 ? 12 : (periods >= 5 ? 8 : (periods >= 3 ? 3 : -12))));
+    }
+
+    if (insight.recoveryRatio !== null && insight.recoveryRatio !== undefined) {
+      var r = insight.recoveryRatio;
+      add('♻️ Hoàn trả ' + Math.round(r * 100) + '%', r >= 0.6 ? 14 : (r >= 0.4 ? 10 : (r >= 0.2 ? 5 : (r >= 0.1 ? 0 : -6))));
+    }
+
+    var dueRawText = String(getField(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han']) || '').trim();
+    var dueDigits = dueRawText.replace(/[^\d.-]/g, '');
+    var dueNum = Number(dueDigits);
+    var overdueDays = getCustomerOverdueDays(customer);
+    if (dueDigits !== '' && Number.isFinite(dueNum)) {
+      add('⏳ Quá hạn ' + overdueDays + ' ngày',
+        overdueDays <= 30 ? 12 : (overdueDays <= 90 ? 8 : (overdueDays <= 180 ? 3 : (overdueDays <= 365 ? -2 : (overdueDays <= 1200 ? -8 : -14)))));
+    }
+
+    var paidMonth = parseMoney(getField(customer, ['So_tien_thanh_toan', 'So_tien_thanh_toan_ky_nay']));
+    if (paidMonth > 0) add('💵 Đã thu ' + formatMoney(paidMonth) + ' kỳ này', paidMonth >= 1000000 ? 14 : 10);
+
+    if (profile.lastPaymentDate) {
+      var daysSince = Math.round((dateOnly(new Date()) - dateOnly(profile.lastPaymentDate)) / 86400000);
+      if (daysSince >= 0) add('🗓 Trả gần nhất ' + daysSince + ' ngày trước', daysSince <= 30 ? 10 : (daysSince <= 90 ? 6 : (daysSince <= 180 ? 2 : -4)));
+    }
+
+    if (insight.hasDebtData && insight.debt > 0) {
+      var mv = insight.debt >= 20000000 ? 6 : (insight.debt >= 10000000 ? 4 : (insight.debt >= 5000000 ? 2 : (insight.debt < 1000000 ? -2 : 0)));
+      if (mv !== 0) add('💰 Dư nợ ' + formatMoney(insight.debt), mv);
+    }
+
+    var loc = getLocationPriority(customer);
+    if (loc.sameProvince) add('🏘 Cùng tỉnh với shop', 4);
+    if (loc.sameTamTru) add('📌 Tạm trú = thường trú', 3);
+
+    var hasCaseData = parts.length > 0;
+    var tierKey = !hasCaseData ? 'unknown' : (score >= 55 ? 'very' : (score >= 35 ? 'good' : (score >= 15 ? 'watch' : 'poor')));
+    var tierInfo = {
+      very: { label: '🟢 Rất có khả năng đóng', cls: 'bg-success text-white border-success', css: 'tier-hot' },
+      good: { label: '🟡 Có khả năng đóng', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle', css: 'tier-warm' },
+      watch: { label: '🟠 Cần nuôi – chưa rõ', cls: 'bg-info-subtle text-info-emphasis border-info-subtle', css: 'tier-normal' },
+      poor: { label: '🔴 Hồ sơ khó đóng', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle', css: 'tier-cold' },
+      unknown: { label: '⚪ Chưa có dữ liệu hồ sơ', cls: 'bg-light text-dark border-secondary-subtle', css: 'tier-cold' }
+    }[tierKey];
+
+    return {
+      score: score,
+      tierKey: tierKey,
+      tierLabel: tierInfo.label,
+      tierCls: tierInfo.cls,
+      tierCss: tierInfo.css,
+      parts: parts,
+      hasData: hasCaseData,
+      debt: insight.debt,
+      periods: periods,
+      recoveryRatio: insight.recoveryRatio,
+      overdueDays: overdueDays,
+      bucket: bucketKey,
+      noteCase: note,
+      paidMonth: paidMonth
+    };
+  }
+
   function readCache(month) {
     try {
       var raw = localStorage.getItem(CACHE_PREFIX + month);
@@ -1085,28 +1177,74 @@
         ' • Khách đã tất toán: <strong>' + settledCount + '</strong></div>';
   }
 
+  function updatePriorityCaseControls() {
+    var btn = document.getElementById('priorityCaseModeBtn');
+    if (btn) {
+      var on = !!priorityState.caseMode;
+      btn.classList.toggle('btn-warning', on);
+      btn.classList.toggle('text-dark', on);
+      btn.classList.toggle('fw-bold', on);
+      btn.classList.toggle('btn-outline-secondary', !on);
+      btn.textContent = on ? '💼 Đang xếp theo case ✕' : '💼 Theo tình trạng case';
+      btn.title = on
+        ? 'Bấm để quay lại danh sách ưu tiên thường (có tính phân loại và lượt check)'
+        : 'Xếp khách theo hồ sơ kỳ: bỏ phân loại dropdown, lượt check, hẹn/kế hoạch';
+    }
+    var sel = document.getElementById('priorityCaseMinScore');
+    if (sel) {
+      sel.classList.toggle('d-none', !priorityState.caseMode);
+      sel.value = String(priorityState.caseMinScore || 0);
+    }
+    var note = document.getElementById('priorityCaseNote');
+    if (note && !priorityState.caseMode) note.innerHTML = '';
+  }
+
+  function togglePriorityCaseMode() {
+    priorityState.caseMode = !priorityState.caseMode;
+    priorityState.expandedRowIndex = null;
+    updatePriorityCaseControls();
+    renderPriorityList();
+  }
+
+  function changePriorityCaseMinScore(value) {
+    priorityState.caseMinScore = Number(value) || 0;
+    renderPriorityList();
+  }
+
   function renderPriorityList() {
     if (priorityState.paymentPeriodsData) {
       applyPaymentPeriodsToRows(priorityState.allData, priorityState.paymentPeriodsData);
     }
     priorityState.pendingPriorityResort = false;
+    updatePriorityCaseControls();
     var showSettled = !!document.getElementById('priorityShowSettled')?.checked;
     var keyword = String(document.getElementById('prioritySearch')?.value || '').trim().toLowerCase();
     var stats = computeTargetStats(priorityState.allData);
 
+    var caseMode = !!priorityState.caseMode;
     var allCandidates = [];
     (priorityState.allData || []).forEach(function (customer) {
       var info = getCustomerStatusInfo(customer);
       var evaluated = evaluatePriority(customer, stats);
       evaluated.info = info;
+      if (caseMode) evaluated.case = evaluateCaseScore(customer);
       allCandidates.push(evaluated);
     });
 
     var activeCandidates = allCandidates.filter(function (item) { return !item.info.isSettled; });
     var sortedActive = activeCandidates.slice().sort(function (a, b) {
-      if (b.score !== a.score) return b.score - a.score;
       var nameA = getField(a.customer, ['Ten_khach_hang']).toLowerCase();
       var nameB = getField(b.customer, ['Ten_khach_hang']).toLowerCase();
+      if (caseMode) {
+        var sa = a.case ? a.case.score : -999;
+        var sb = b.case ? b.case.score : -999;
+        if (sb !== sa) return sb - sa;
+        var debtA = a.case ? (a.case.debt || 0) : 0;
+        var debtB = b.case ? (b.case.debt || 0) : 0;
+        if (debtB !== debtA) return debtB - debtA;
+        return nameA.localeCompare(nameB, 'vi');
+      }
+      if (b.score !== a.score) return b.score - a.score;
       return nameA.localeCompare(nameB, 'vi');
     });
     sortedActive.forEach(function (item, idx) { item.rank = idx + 1; });
@@ -1132,6 +1270,27 @@
       });
     }
 
+    var caseMin = caseMode ? (Number(priorityState.caseMinScore) || 0) : 0;
+    if (caseMin > 0) {
+      displayList = displayList.filter(function (item) { return item.case && item.case.score >= caseMin; });
+    }
+    var caseNoteEl = document.getElementById('priorityCaseNote');
+    if (caseNoteEl) {
+      if (caseMode) {
+        var very = 0, good = 0;
+        sortedActive.forEach(function (item) {
+          if (!item.case) return;
+          if (item.case.tierKey === 'very') very++;
+          else if (item.case.tierKey === 'good') good++;
+        });
+        caseNoteEl.innerHTML = 'Đang xếp theo <b>tình trạng case</b> (chỉ dữ liệu tab kỳ – không tính phân loại dropdown, lượt check, hẹn/kế hoạch).'
+          + (caseMin > 0 ? ' Đang lọc <b>điểm case ≥ ' + caseMin + '</b> → ' + displayList.length + '/' + sortedActive.length + ' khách.' : ' Hiện đủ ' + sortedActive.length + ' khách.')
+          + ' 🟢 Rất có khả năng: <b>' + very + '</b> • 🟡 Có khả năng: <b>' + good + '</b>';
+      } else {
+        caseNoteEl.innerHTML = '';
+      }
+    }
+
     renderPrioritySummary(activeCandidates, allCandidates);
     var countEl = document.getElementById('priorityCustomerCount');
     if (countEl) countEl.textContent = String(displayList.length);
@@ -1145,7 +1304,7 @@
       return;
     }
 
-    var signature = (showSettled ? '1' : '0') + '|' + keyword;
+    var signature = (showSettled ? '1' : '0') + '|' + keyword + '|' + (caseMode ? 'case' : 'pri') + '|' + caseMin;
     if (priorityState.lastListSignature !== signature) {
       priorityState.currentPage = 1;
       priorityState.expandedRowIndex = null;
@@ -1177,9 +1336,17 @@
       var address = addressParts.join(' • ') || ap;
       var noteText = String(getField(c, ['Ghi_chu']) || '').trim();
       var noteHtml = noteText ? '<div class="small mb-1 text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '';
-      var tagsHtml = item.tags.map(function (tag) {
-        return '<span class="badge border ' + tag.cls + ' me-1 mb-1">' + escapeHtml(tag.text) + '</span>';
-      }).join('');
+      var caseInfo = caseMode ? item.case : null;
+      var tagsHtml = caseMode
+        ? ((caseInfo && caseInfo.parts ? caseInfo.parts : []).map(function (p) {
+            var cls = p.value > 0
+              ? 'bg-success-subtle text-success-emphasis border-success-subtle'
+              : (p.value < 0 ? 'bg-danger-subtle text-danger-emphasis border-danger-subtle' : 'bg-light text-dark border-secondary-subtle');
+            return '<span class="badge border ' + cls + ' me-1 mb-1">' + escapeHtml(p.label) + ' <b>' + (p.value > 0 ? '+' : '') + p.value + '</b></span>';
+          }).join('') || '<span class="small text-muted">Chưa có dữ liệu hồ sơ trong tab kỳ này.</span>')
+        : item.tags.map(function (tag) {
+            return '<span class="badge border ' + tag.cls + ' me-1 mb-1">' + escapeHtml(tag.text) + '</span>';
+          }).join('');
       var callHtml = phone
         ? '<a class="btn btn-sm btn-outline-success py-0 px-2" href="tel:' + escapeHtml(phone.replace(/[^\d+]/g, '')) + '">📞 ' + escapeHtml(phone) + '</a>'
         : '<span class="text-muted small">Chưa có SĐT</span>';
@@ -1210,7 +1377,7 @@
       var compactAddress = [summaryAp, summaryXa].filter(Boolean).join(' • ') || address || '---';
 
       return '' +
-        '<div class="priority-item ' + item.tier + (isOpen ? ' is-open' : '') + '" data-row="' + rowIndex + '" onclick="togglePriorityCustomer(' + rowIndex + ')">' +
+        '<div class="priority-item ' + (caseMode && caseInfo ? caseInfo.tierCss : item.tier) + (isOpen ? ' is-open' : '') + '" data-row="' + rowIndex + '" onclick="togglePriorityCustomer(' + rowIndex + ')">' +
           '<div class="d-flex align-items-center gap-2">' +
             '<span class="priority-rank">#' + item.rank + '</span>' +
             '<div class="flex-grow-1 min-w-0">' +
@@ -1219,6 +1386,10 @@
                 '<span class="priority-chevron text-muted small">' + (isOpen ? '▴' : '▾') + '</span>' +
               '</div>' +
               '<div class="small text-secondary text-truncate">📍 ' + escapeHtml(compactAddress) + '</div>' +
+              (caseMode && caseInfo
+                ? '<div class="small fw-bold mt-1"><span class="badge border ' + caseInfo.tierCls + '">💼 Điểm case ' + caseInfo.score + ' • ' + escapeHtml(caseInfo.tierLabel) + '</span>'
+                  + (caseInfo.hasData ? '' : ' <span class="text-muted fw-normal">chưa có dữ liệu hồ sơ</span>') + '</div>'
+                : '') +
             '</div>' +
           '</div>' +
           '<div class="priority-detail-wrap ' + (isOpen ? '' : 'd-none') + ' mt-2" onclick="event.stopPropagation()">' +
@@ -1230,14 +1401,18 @@
             noteHtml +
             extraInfoHtml +
             '<div class="mb-1">' + tagsHtml + '</div>' +
-            '<div class="small text-secondary mb-1">' +
-              '<span class="me-2">HĐ: <strong>' + escapeHtml(info.hd || '—') + '</strong></span>' +
-              '<span class="me-2">Tìm nhà: <strong>' + escapeHtml(info.timNha || '—') + '</strong></span>' +
-              '<span class="me-2">Khó: <strong>' + escapeHtml(info.doKho || '—') + '</strong></span>' +
-              '<span class="me-2">Check: <strong>' + item.checkCount + ' lần</strong></span>' +
-              (appointmentText ? '<span class="me-2">Hẹn: <strong>' + escapeHtml(appointmentText) + '</strong></span>' : '') +
-              (planText ? '<span class="me-2">KH: <strong>' + escapeHtml(planText) + '</strong></span>' : '') +
-            '</div>' +
+            (caseMode
+              ? '<div class="small text-secondary mb-1">💼 Điểm case: <strong>' + (caseInfo ? caseInfo.score : '—') + '</strong>'
+                + ' • Không đổi khi bạn sửa phân loại dropdown, lượt check, ngày hẹn hay kế hoạch ngày.'
+                + ' <span class="text-muted">(Phân loại hiện: HĐ ' + escapeHtml(info.hd || '—') + ' • Nhà ' + escapeHtml(info.timNha || '—') + ' • Check ' + item.checkCount + ' lần)</span></div>'
+              : '<div class="small text-secondary mb-1">' +
+                '<span class="me-2">HĐ: <strong>' + escapeHtml(info.hd || '—') + '</strong></span>' +
+                '<span class="me-2">Tìm nhà: <strong>' + escapeHtml(info.timNha || '—') + '</strong></span>' +
+                '<span class="me-2">Khó: <strong>' + escapeHtml(info.doKho || '—') + '</strong></span>' +
+                '<span class="me-2">Check: <strong>' + item.checkCount + ' lần</strong></span>' +
+                (appointmentText ? '<span class="me-2">Hẹn: <strong>' + escapeHtml(appointmentText) + '</strong></span>' : '') +
+                (planText ? '<span class="me-2">KH: <strong>' + escapeHtml(planText) + '</strong></span>' : '') +
+              '</div>') +
             '<div class="priority-classify-wrap mt-2 pt-2 border-top">' +
               '<div class="small fw-bold text-secondary mb-1">🏷️ Phân loại khách hàng (chọn để cập nhật):</div>' +
               '<div class="row g-2">' + buildPriorityClassifySelects(c, rowIndex) + '</div>' +
@@ -1668,6 +1843,8 @@
   window.togglePriorityKpiConfig = togglePriorityKpiConfig;
   window.savePriorityKpiSettings = savePriorityKpiSettings;
   window.resetPriorityKpiSettings = resetPriorityKpiSettings;
+  window.togglePriorityCaseMode = togglePriorityCaseMode;
+  window.changePriorityCaseMinScore = changePriorityCaseMinScore;
 
   if (window.F88Auth && typeof window.F88Auth.whenReady === 'function') {
     window.F88Auth.whenReady(initPriorityPage);

@@ -19,6 +19,8 @@
     .working-pin-check input { width: 16px; height: 16px; margin: 0; accent-color: #f59e0b; cursor: pointer; }
     .working-pin-check.is-on { background: #ffe9b3; border-color: #f59e0b; color: #92400e; }
     .route-item.route-item-checked .working-pin-check { opacity: 1; }
+    .route-item-working { border-left: 4px solid #f59e0b; background: #fffdf5; }
+    .route-item-working .route-name { font-size: 15px; }
     .route-address-line { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .route-item.is-open { border-color: #0d6efd; box-shadow: 0 0 0 2px rgba(13,110,253,.08); }
     .route-item.route-item-checked { opacity: .58; background: #f8f9fa; }
@@ -165,6 +167,24 @@
           </div>
         </div>
         <div class="small text-secondary mt-1">Tuyến được chia đều theo các mốc ấp đầu / giữa trưa / kết thúc nếu được chọn (không chọn mốc nào thì đi theo tuyến gần nhất).</div>
+        <div class="row g-2 mt-0 align-items-start">
+          <div class="col-6 col-md-4">
+            <label class="form-label-sm">💰 Hợp đồng vay</label>
+            <select id="missionBigContract" class="form-select form-select-sm" onchange="onMissionScopeToggle()">
+              <option value="off">Không lọc theo tiền vay</option>
+              <option value="add">Thêm + ưu tiên HĐ ≥ 50tr</option>
+              <option value="only">Chỉ tuyến khách HĐ ≥ 50tr</option>
+            </select>
+            <div class="small text-muted">HĐ vay = dư nợ gốc + lũy kế đã thu (sheet không có cột số tiền vay ban đầu).</div>
+          </div>
+          <div class="col-6 col-md-8">
+            <div class="form-check mb-0">
+              <input class="form-check-input" type="checkbox" id="missionStayInAnchor" onchange="onMissionScopeToggle()" />
+              <label class="form-check-label small fw-bold" for="missionStayInAnchor">🚫 Không đi ấp khác</label>
+              <div class="small text-muted">Chỉ ghé ấp đã chọn làm mốc (đầu / giữa trưa / kết thúc). Bật “Ưu tiên trong Xã” thì được cả xã đó.</div>
+            </div>
+          </div>
+        </div>
         <div class="small text-secondary" id="missionGomNote"></div>
         <div class="row g-2 mt-2">
           <div class="col-12 col-md-4">

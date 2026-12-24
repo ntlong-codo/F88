@@ -4,6 +4,7 @@
   var AP_CACHE_KEY = 'f88_ap_list_cache_v1';
   var ROUTE_CACHE_KEY = 'f88_mission_route_v1';
   var WORKING_CACHE_KEY = 'f88_mission_working_v1';
+  var BIG_CONTRACT_MIN = 50000000;
 
   var state = {
     months: [],
@@ -19,7 +20,12 @@
     includeUpcomingAppt: false,
     preferHamlet: true,
     preferCommune: false,
+    bigContractMode: 'off',
+    stayInAnchor: false,
     gomAddedCount: 0,
+    bigContractCount: 0,
+    anchorSkipCount: 0,
+    anchorKeepLabels: [],
     startHamlet: '',
     startCommune: '',
     startLabel: '',
@@ -139,6 +145,13 @@
     if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
     var n = Number(String(v).replace(/[^\d-]/g, ''));
     return Number.isFinite(n) && n > 0 ? n : 0;
+  }
+
+  // Giá trị "hợp đồng vay" ước tính: dư nợ gốc + lũy kế đã thanh toán (sheet không có cột số tiền vay ban đầu).
+  function getContractLoanValue(customer) {
+    var debt = parseMoney(getField(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc']));
+    var paid = parseMoney(getField(customer, ['TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan']));
+    return debt + paid;
   }
 
   function normalizePlace(v) {
@@ -406,7 +419,12 @@
         includeUpcomingAppt: state.includeUpcomingAppt,
         preferHamlet: state.preferHamlet,
         preferCommune: state.preferCommune,
+        bigContractMode: state.bigContractMode,
+        stayInAnchor: state.stayInAnchor,
         gomAddedCount: state.gomAddedCount || 0,
+        bigContractCount: state.bigContractCount || 0,
+        anchorSkipCount: state.anchorSkipCount || 0,
+        anchorKeepLabels: state.anchorKeepLabels || [],
         startHamlet: state.startHamlet,
         startCommune: state.startCommune,
         startLabel: state.startLabel,
@@ -434,6 +452,8 @@
             score: s.score,
             routeScore: s.routeScore,
             checkCount: s.checkCount,
+            contractValue: s.contractValue || 0,
+            isBigContract: !!s.isBigContract,
             isNew: s.isNew,
             isCollect: s.isCollect,
             isCheckExtra: s.isCheckExtra,
@@ -473,6 +493,8 @@
       state.includeUpcomingAppt = !!saved.includeUpcomingAppt;
       state.preferHamlet = saved.preferHamlet !== undefined ? !!saved.preferHamlet : true;
       state.preferCommune = !!saved.preferCommune;
+      state.bigContractMode = saved.bigContractMode || 'off';
+      state.stayInAnchor = !!saved.stayInAnchor;
       state.gomAddedCount = Number(saved.gomAddedCount) || 0;
       state.startHamlet = saved.startHamlet || '';
       state.startCommune = saved.startCommune || '';
@@ -497,6 +519,9 @@
       if (cbHamlet) cbHamlet.checked = state.preferHamlet;
       var cbCommune = document.getElementById('missionPreferCommune');
       if (cbCommune) cbCommune.checked = state.preferCommune;
+      var cbAnchor = document.getElementById('missionStayInAnchor');
+      if (cbAnchor) cbAnchor.checked = state.stayInAnchor;
+      setSelectValue('missionBigContract', state.bigContractMode);
       var byRow = {};
       state.allData.forEach(function (c, idx) { byRow[String(getCustomerRowIndex(c, idx + 2))] = c; });
       ensureMissionLocationMaps();
@@ -517,6 +542,10 @@
         else if (s.checkedToday == null) s.checkedToday = false;
         if (s.score == null) s.score = 0;
         if (s.routeScore == null) s.routeScore = s.score;
+        if (fresh) {
+          s.contractValue = getContractLoanValue(fresh);
+          s.isBigContract = s.contractValue >= BIG_CONTRACT_MIN;
+        }
         if (s.checkedToday) {
           s.typeLabel = '✅ Đã check hôm nay';
           s.colorClass = 'route-label-checked';
@@ -532,6 +561,9 @@
       state.routeBuilt = true;
       state.expandedRow = null;
       state.pendingResort = false;
+      state.bigContractCount = state.stops.filter(function (s) { return !!s.isBigContract; }).length;
+      state.anchorKeepLabels = Array.isArray(saved.anchorKeepLabels) ? saved.anchorKeepLabels : [];
+      state.anchorSkipCount = Number(saved.anchorSkipCount) || 0;
       updateMissionGomNote();
       refreshMissionWaypointControls();
       renderMissionStats();
@@ -1402,18 +1434,32 @@
   function updateMissionGomNote() {
     var el = document.getElementById('missionGomNote');
     if (!el) return;
+    var notes = [];
     var added = Number(state.gomAddedCount) || 0;
     var stopCount = (state.stops || []).length;
     var maxStops = Number(state.maxStops) || 0;
     var scope = state.preferCommune ? 'xã' : 'ấp';
     if (added > 0) {
-      el.textContent = '➕ Đã gom thêm ' + added + ' khách chưa check trong ' + scope +
-        (maxStops > 0 && stopCount > maxStops ? ' → tuyến ' + stopCount + ' khách, vượt ' + maxStops + ' điểm dừng.' : '.');
+      notes.push('➕ Đã gom thêm ' + added + ' khách chưa check trong ' + scope +
+        (maxStops > 0 && stopCount > maxStops ? ' → tuyến ' + stopCount + ' khách, vượt ' + maxStops + ' điểm dừng.' : '.'));
     } else if (state.preferHamlet || state.preferCommune) {
-      el.textContent = '✓ Đã gom đủ khách chưa check trong ' + scope + ' của tuyến.';
-    } else {
-      el.textContent = '';
+      notes.push('✓ Đã gom đủ khách chưa check trong ' + scope + ' của tuyến.');
     }
+    if (state.bigContractMode !== 'off') {
+      var bigCount = Number(state.bigContractCount) || 0;
+      notes.push((state.bigContractMode === 'only' ? '💰 Chỉ tuyến khách ' : '💰 Ưu tiên khách ') +
+        'có HĐ vay ≥ ' + escapeHtml(formatMoney(BIG_CONTRACT_MIN)) + ' (' + bigCount + ' khách trong tuyến)');
+    }
+    if (state.stayInAnchor) {
+      var keepLabels = state.anchorKeepLabels || [];
+      if (keepLabels.length) {
+        notes.push('🚫 Không đi ấp khác — chỉ trong: ' + keepLabels.map(escapeHtml).join(', ') +
+          ((Number(state.anchorSkipCount) || 0) > 0 ? ' (bỏ ' + state.anchorSkipCount + ' khách ở ấp khác)' : ''));
+      } else {
+        notes.push('⚠️ Đang bật “Không đi ấp khác” nhưng chưa chọn ấp mốc — chọn Ấp giữa trưa/kết thúc để giới hạn tuyến.');
+      }
+    }
+    el.innerHTML = notes.join('<br>');
   }
 
   function readMissionCriterionControls() {
@@ -1427,6 +1473,9 @@
     syncCheckbox('missionIncludeUpcomingAppt', 'includeUpcomingAppt');
     syncCheckbox('missionPreferHamlet', 'preferHamlet');
     syncCheckbox('missionPreferCommune', 'preferCommune');
+    syncCheckbox('missionStayInAnchor', 'stayInAnchor');
+    var bigEl = document.getElementById('missionBigContract');
+    if (bigEl) state.bigContractMode = bigEl.value || 'off';
   }
 
   function buildMission(options) {
@@ -1477,10 +1526,15 @@
       var isNew = checkCount === 0;
       var isCollect = evalResult.score >= 40 || evalResult.classification.hdScore >= 3;
       var isCheckExtra = checkCount === 1 && !isCollect;
+      var contractValue = getContractLoanValue(c);
+      var isBigContract = contractValue >= BIG_CONTRACT_MIN;
+      // Ở cả 2 chế độ, khách HĐ lớn đều đủ tiêu chí vào tuyến (chế độ "only" còn loại bớt khách nhỏ).
+      var bigQualifies = isBigContract && state.bigContractMode !== 'off';
+      if (state.bigContractMode === 'only' && !isBigContract) return;
       // Điểm kéo khách vào tuyến có cộng ưu tiên theo số lần check (0 lần / mới 1 lần).
       var checkBoost = checkCount === 0 ? 8 : (checkCount === 1 ? 4 : 0);
-      var routeScore = evalResult.score + checkBoost;
-      if (!isNew && !isCollect && !isCheckExtra && !apptTodayOrOverdue && !planToday && !apptUpcoming) return;
+      var routeScore = evalResult.score + checkBoost + (bigQualifies ? 10 : 0);
+      if (!isNew && !isCollect && !isCheckExtra && !apptTodayOrOverdue && !planToday && !apptUpcoming && !bigQualifies) return;
 
       var labelInfo = getMissionRouteLabelInfo({
         appointmentTodayOrOverdue: apptTodayOrOverdue,
@@ -1505,6 +1559,8 @@
         routeScore: routeScore,
         evalResult: evalResult,
         checkCount: checkCount,
+        contractValue: contractValue,
+        isBigContract: isBigContract,
         isNew: isNew,
         isCollect: isCollect,
         isCheckExtra: isCheckExtra,
@@ -1577,6 +1633,39 @@
       anchors.push({ type: d.type, key: d.key, coord: coordsByKey[d.key] || null, label: d.label });
     });
 
+    // "Không đi ấp khác": chỉ giữ khách thuộc ấp đã chọn làm mốc (mở rộng cả xã nếu bật Ưu tiên trong Xã).
+    var pool = grouped;
+    var routeHamletOptions = hamletOptions;
+    state.anchorSkipCount = 0;
+    state.anchorKeepLabels = [];
+    if (state.stayInAnchor) {
+      var keepHamlets = {};
+      var keepCommunes = {};
+      anchors.forEach(function (a) {
+        if (!a.key) return;
+        if (String(a.key).indexOf('commune:') === 0) {
+          keepCommunes[String(a.key).slice('commune:'.length)] = true;
+          return;
+        }
+        keepHamlets[a.key] = true;
+        var inf = hamletInfos[a.key];
+        if (state.preferCommune && inf && inf.communeNorm) keepCommunes[inf.communeNorm] = true;
+      });
+      if (Object.keys(keepHamlets).length > 0 || Object.keys(keepCommunes).length > 0) {
+        pool = {};
+        routeHamletOptions = [];
+        var skipped = 0;
+        hamletOptions.forEach(function (h) {
+          var cn = communeOfHamlet(h.key);
+          if (!keepHamlets[h.key] && !(cn && keepCommunes[cn])) { skipped += h.count; return; }
+          routeHamletOptions.push(h);
+          if (grouped[h.key]) pool[h.key] = grouped[h.key];
+          state.anchorKeepLabels.push(h.label);
+        });
+        state.anchorSkipCount = skipped;
+      }
+    }
+
     var maxStops = Number(state.maxStops) || 0;
     var now = new Date();
     if (!state.startTime) {
@@ -1590,7 +1679,7 @@
     function makeGroupItems(group) {
       var items = [];
       (group.keys || []).forEach(function (key) {
-        var list = interleaveCustomers(grouped[key] || []);
+        var list = interleaveCustomers(pool[key] || []);
         var anchorType = anchorTypeByKey[key] || '';
         list.forEach(function (item) {
           if (anchorType) item._anchorCriterion = anchorType;
@@ -1620,7 +1709,7 @@
 
     var groupsItems = [];
     if (anchors.length) {
-      var anchoredGroups = buildAnchoredKeyGroups(hamletOptions, grouped, coordsByKey, anchors, startPoint);
+      var anchoredGroups = buildAnchoredKeyGroups(routeHamletOptions, pool, coordsByKey, anchors, startPoint);
       anchoredGroups.forEach(function (g) {
         groupsItems.push({ anchor: g.anchor, items: makeGroupItems(g) });
       });
@@ -1646,8 +1735,8 @@
         }
       }
     } else {
-      var routeKeys = hamletOptions.map(function (h) { return h.key; });
-      var hamletOrder = nearestNeighborKeysWeighted(routeKeys, coordsByKey, grouped, startPoint);
+      var routeKeys = routeHamletOptions.map(function (h) { return h.key; });
+      var hamletOrder = nearestNeighborKeysWeighted(routeKeys, coordsByKey, pool, startPoint);
       // Không để ấp chưa có GPS (ước lượng theo trung tâm xã) đứng đầu tuyến nếu còn ấp có GPS thật.
       if (hamletOrder.length > 1) {
         var firstHamletInfo = hamletInfos[hamletOrder[0]];
@@ -1664,7 +1753,7 @@
       }
       var plainItems = [];
       hamletOrder.forEach(function (key) {
-        var list = interleaveCustomers(grouped[key] || []);
+        var list = interleaveCustomers(pool[key] || []);
         if (!list.length) return;
         if (maxStops > 0 && plainItems.length > 0 && plainItems.length + list.length > maxStops) return;
         var allowed = list;
@@ -1692,11 +1781,11 @@
           if (cn) routeCommunes[cn] = true;
         });
       });
-      Object.keys(grouped).forEach(function (hamletKey) {
+      Object.keys(pool).forEach(function (hamletKey) {
         var cn = communeOfHamlet(hamletKey);
         var inScope = (state.preferHamlet && routeHamlets[hamletKey]) || (state.preferCommune && cn && routeCommunes[cn]);
         if (!inScope) return;
-        var missing = (grouped[hamletKey] || []).filter(function (it) { return it.checkCount === 0 && !keptRows[it.rowIndex]; });
+        var missing = (pool[hamletKey] || []).filter(function (it) { return it.checkCount === 0 && !keptRows[it.rowIndex]; });
         if (!missing.length) return;
         var targetGroup = null;
         var insertAt = -1;
@@ -1753,6 +1842,7 @@
     var hamletStopCounts = {};
     stops.forEach(function (s) { hamletStopCounts[s.hamletKey] = (hamletStopCounts[s.hamletKey] || 0) + 1; });
     stops.forEach(function (s) { s.hamletStopCount = hamletStopCounts[s.hamletKey] || 1; });
+    state.bigContractCount = stops.filter(function (s) { return !!s.isBigContract; }).length;
     state.stops = stops;
     state.routeBuilt = true;
     state.startTime = startTime;
@@ -1780,6 +1870,11 @@
     setText('missionApproxNote', approxCount
       ? '⚠️ Có ' + approxCount + ' khách chưa có GPS riêng – đang dùng vị trí trung tâm xã / Ấp kế chưa GPS để dẫn đường (không dùng ấp chưa GPS làm điểm đầu tuyến).'
       : '');
+  }
+
+  // Thẻ khách "thật" trong danh sách tuyến / đã check — bỏ qua bản sao compact ở vùng Đang làm việc.
+  function findMissionCardEl(rowIndex) {
+    return document.querySelector('.route-item[data-row="' + Number(rowIndex) + '"]:not(.route-item-working)');
   }
 
   function findMissionStop(rowIndex) {
@@ -2235,7 +2330,7 @@
     renderMissionList();
     var panel = document.getElementById('missionApPanel_' + target);
     if (panel) panel.classList.remove('d-none');
-    var item = document.querySelector('.route-item[data-row="' + target + '"]');
+    var item = findMissionCardEl(target);
     if (item && typeof item.scrollIntoView === 'function') item.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
@@ -2326,6 +2421,7 @@
     } else {
       rowIndex = Number(stopOrRowIndex);
     }
+    if (!rowIndex) return false;
     var id = customer ? historyIdentity(customer) : '';
     if (!id) {
       var stop = findMissionStop(rowIndex);
@@ -2389,7 +2485,7 @@
       if (id && !byId[id]) byId[id] = { customer: c, rowIndex: rIdx };
       if (!byRow[rIdx]) byRow[rIdx] = { customer: c, rowIndex: rIdx };
     });
-    var context = buildCoverageContext();
+    var context = null;
     var stops = [];
     var keptEntries = [];
     state.workingEntries.forEach(function (entry) {
@@ -2398,10 +2494,11 @@
       keptEntries.push({
         id: entry.id || historyIdentity(hit.customer) || ('row:' + hit.rowIndex),
         rowIndex: hit.rowIndex,
-        name: entry.name || toText(getField(hit.customer, ['Ten_khach_hang'])) || ''
+        name: toText(getField(hit.customer, ['Ten_khach_hang'])) || entry.name || ''
       });
       var base = stopByRow[hit.rowIndex] || checkedByRow[hit.rowIndex];
-      var stop = base ? Object.assign({}, base) : buildMissionStopFromCustomer(hit.customer, hit.rowIndex, context);
+      var stop = base ? Object.assign({}, base)
+        : buildMissionStopFromCustomer(hit.customer, hit.rowIndex, context || (context = buildCoverageContext()));
       stop.customer = hit.customer;
       stop.rowIndex = hit.rowIndex;
       stop.inRoute = !!stopByRow[hit.rowIndex];
@@ -2563,6 +2660,7 @@
             (checkInfo.onlyAo ? '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">🛡️ Ảo</span>' : '') +
             (checkInfo.hasGps ? '<span class="badge bg-success text-white">📍 GPS thật · 🏠 Đã tìm ra nhà</span>' : '') +
             (stop.gomAdded ? '<span class="badge bg-primary-subtle text-primary-emphasis border border-primary-subtle" title="Khách chưa check được gom vào tuyến theo ưu tiên ấp/xã">➕ Gom ấp/xã</span>' : '') +
+            (state.bigContractMode !== 'off' && stop.isBigContract ? '<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="Hợp đồng vay ước tính ≥ ' + escapeHtml(formatMoney(BIG_CONTRACT_MIN)) + ' (dư nợ gốc + lũy kế đã thu)">💰 HĐ ' + Math.round((stop.contractValue || 0) / 1000000) + 'tr</span>' : '') +
             ((!checkInfo.hasAo && !checkInfo.hasGps && checkInfo.total > 0) ? '<span class="badge bg-light text-dark border">❔ Chưa rõ ảo/thật</span>' : '') +
             (noteText ? '<span class="text-secondary small text-truncate" style="max-width:200px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
             (!inCheckedRegion ? '<button type="button" class="route-delete-btn ms-auto" title="Xóa khách khỏi lộ trình" onclick="event.stopPropagation(); removeMissionStop(' + rowIndex + ')">🗑 Xóa</button>' : '') +
@@ -3161,7 +3259,7 @@
       return;
     }
     state.expandedRow = nextExpanded;
-    var items = document.querySelectorAll('.route-item[data-row]');
+    var items = document.querySelectorAll('.route-item[data-row]:not(.route-item-working)');
     Array.prototype.forEach.call(items, function (item) {
       var row = Number(item.getAttribute('data-row'));
       var open = !isSame && row === target;
@@ -3223,7 +3321,7 @@
     saveMissionRoute();
     if (nextStop) {
       setTimeout(function () {
-        var el = document.querySelector('.route-item[data-row="' + nextStop.rowIndex + '"]');
+        var el = findMissionCardEl(nextStop.rowIndex);
         if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 80);
     }
@@ -3258,7 +3356,7 @@
       }
       customer[fieldName] = oldValue;
       state.pendingResort = wasPending;
-      var item = document.querySelector('.route-item[data-row="' + target + '"]');
+      var item = findMissionCardEl(target);
       var selectEl = item ? item.querySelector('select[data-field="' + fieldName + '"]') : null;
       if (selectEl) selectEl.value = String(oldValue == null ? '' : oldValue);
       if (Number(state.expandedRow) !== target) buildMission();
@@ -3415,6 +3513,7 @@
     var isNew = checkCount === 0;
     var isCollect = evalResult.score >= 40 || evalResult.classification.hdScore >= 3;
     var isCheckExtra = checkCount === 1 && !isCollect;
+    var contractValue = getContractLoanValue(customer);
     var routeScore = evalResult.score + (checkCount === 0 ? 8 : (checkCount === 1 ? 4 : 0));
     var checkedToday = hasCheckedToday(customer);
     var labelInfo;
@@ -3446,6 +3545,8 @@
       routeScore: routeScore,
       evalResult: evalResult,
       checkCount: checkCount,
+      contractValue: contractValue,
+      isBigContract: contractValue >= BIG_CONTRACT_MIN,
       isNew: isNew,
       isCollect: isCollect,
       isCheckExtra: isCheckExtra,
@@ -3541,7 +3642,7 @@
     renderMissionAddResults('');
     showToast('Đã thêm ' + stop.name + ' vào lộ trình.', 'success');
     setTimeout(function () {
-      var el = document.querySelector('.route-item[data-row="' + target + '"]');
+      var el = findMissionCardEl(target);
       if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 80);
   }
@@ -3650,6 +3751,27 @@
     showToast(state.preferCommune ? 'Đã gom lại tuyến theo xã.' : (state.preferHamlet ? 'Đã gom lại tuyến theo ấp.' : 'Tuyến chỉ giữ theo điểm ưu tiên.'), 'success');
   }
 
+  function onMissionScopeToggle() {
+    state.intervalMinutes = 40;
+    readMissionCriterionControls();
+    if (!state.routeBuilt) {
+      buildMission({ controlsOnly: true });
+      return;
+    }
+    buildMission();
+    var msg;
+    if (state.stayInAnchor) {
+      msg = (state.anchorKeepLabels || []).length
+        ? 'Đã giới hạn tuyến trong ấp mốc đã chọn.'
+        : 'Chưa chọn ấp mốc nên chưa giới hạn được ấp.';
+    } else {
+      msg = 'Đã bỏ giới hạn ấp mốc.';
+    }
+    if (state.bigContractMode === 'only') msg += ' Đang giữ khách có HĐ vay ≥ ' + formatMoney(BIG_CONTRACT_MIN) + '.';
+    else if (state.bigContractMode === 'add') msg += ' Đã thêm/ưu tiên khách có HĐ vay ≥ ' + formatMoney(BIG_CONTRACT_MIN) + '.';
+    showToast(msg, 'success');
+  }
+
   function startMissionRoute() {
     state.startTime = null;
     state.expandedRow = null;
@@ -3713,6 +3835,7 @@
 
   window.changeMissionSettings = changeMissionSettings;
   window.onMissionGomToggle = onMissionGomToggle;
+  window.onMissionScopeToggle = onMissionScopeToggle;
   window.toggleMissionCriteria = toggleMissionCriteria;
   window.changeMissionMonth = changeMissionMonth;
   window.reloadMissionData = reloadMissionData;
@@ -3746,6 +3869,7 @@
   window.toggleMissionWorking = toggleMissionWorking;
   window.toggleMissionWorkingOpen = toggleMissionWorkingOpen;
   window.clearMissionWorkingList = clearMissionWorkingList;
+  window.openMissionWorkingDetail = openMissionWorkingDetail;
   window.toggleMissionHistory = toggleMissionHistory;
 
   if (window.F88Auth && typeof window.F88Auth.whenReady === 'function') {
