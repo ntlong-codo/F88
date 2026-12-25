@@ -21,6 +21,7 @@
     preferHamlet: true,
     preferCommune: false,
     bigContractMode: 'off',
+    caseMode: 'off',
     stayInAnchor: false,
     gomAddedCount: 0,
     bigContractCount: 0,
@@ -420,6 +421,7 @@
         preferHamlet: state.preferHamlet,
         preferCommune: state.preferCommune,
         bigContractMode: state.bigContractMode,
+        caseMode: state.caseMode,
         stayInAnchor: state.stayInAnchor,
         gomAddedCount: state.gomAddedCount || 0,
         bigContractCount: state.bigContractCount || 0,
@@ -454,6 +456,11 @@
             checkCount: s.checkCount,
             contractValue: s.contractValue || 0,
             isBigContract: !!s.isBigContract,
+            caseScore: s.caseScore === undefined ? null : s.caseScore,
+            caseTierKey: s.caseTierKey || '',
+            caseTierLabel: s.caseTierLabel || '',
+            caseTierCls: s.caseTierCls || '',
+            casePull: !!s.casePull,
             isNew: s.isNew,
             isCollect: s.isCollect,
             isCheckExtra: s.isCheckExtra,
@@ -494,6 +501,7 @@
       state.preferHamlet = saved.preferHamlet !== undefined ? !!saved.preferHamlet : true;
       state.preferCommune = !!saved.preferCommune;
       state.bigContractMode = saved.bigContractMode || 'off';
+      state.caseMode = ['off', 'add', 'only'].indexOf(saved.caseMode) !== -1 ? saved.caseMode : 'off';
       state.stayInAnchor = !!saved.stayInAnchor;
       state.gomAddedCount = Number(saved.gomAddedCount) || 0;
       state.startHamlet = saved.startHamlet || '';
@@ -522,6 +530,8 @@
       var cbAnchor = document.getElementById('missionStayInAnchor');
       if (cbAnchor) cbAnchor.checked = state.stayInAnchor;
       setSelectValue('missionBigContract', state.bigContractMode);
+      setSelectValue('missionCaseMode', state.caseMode);
+      syncMissionCaseControls();
       var byRow = {};
       state.allData.forEach(function (c, idx) { byRow[String(getCustomerRowIndex(c, idx + 2))] = c; });
       ensureMissionLocationMaps();
@@ -1450,6 +1460,17 @@
       notes.push((state.bigContractMode === 'only' ? '💰 Chỉ tuyến khách ' : '💰 Ưu tiên khách ') +
         'có HĐ vay ≥ ' + escapeHtml(formatMoney(BIG_CONTRACT_MIN)) + ' (' + bigCount + ' khách trong tuyến)');
     }
+    if (state.caseMode !== 'off') {
+      var caseStops = (state.stops || []).filter(function (s) { return s.caseScore !== null && s.caseScore !== undefined; });
+      var caseVery = caseStops.filter(function (s) { return s.caseTierKey === 'very'; }).length;
+      var caseGood = caseStops.filter(function (s) { return s.caseTierKey === 'good'; }).length;
+      var casePulled = (state.stops || []).filter(function (s) { return !!s.casePull; }).length;
+      notes.push(window.F88Priority && typeof window.F88Priority.caseScore === 'function'
+        ? ('💼 ' + (state.caseMode === 'only' ? 'Chỉ tuyến khách điểm case ≥ ' + missionCaseMinScore() : 'Cộng điểm theo hồ sơ case')
+          + ' — 🟢 ' + caseVery + ' • 🟡 ' + caseGood + (casePulled ? ' (kéo thêm ' + casePulled + ' khách)' : '')
+          + (missionCaseCriteria().ignoreDue ? ' • 🗓 bỏ ngày tới hạn' : ''))
+        : '⚠️ Chưa chấm được case: <code>api.js</code> bản cũ — bấm Ctrl+F5.');
+    }
     if (state.stayInAnchor) {
       var keepLabels = state.anchorKeepLabels || [];
       if (keepLabels.length) {
@@ -1476,6 +1497,54 @@
     syncCheckbox('missionStayInAnchor', 'stayInAnchor');
     var bigEl = document.getElementById('missionBigContract');
     if (bigEl) state.bigContractMode = bigEl.value || 'off';
+    var caseEl = document.getElementById('missionCaseMode');
+    if (caseEl) state.caseMode = caseEl.value || 'off';
+    var dueEl = document.getElementById('missionCaseIgnoreDue');
+    if (dueEl) setMissionCaseCriteria({ ignoreDue: !!dueEl.checked });
+    syncMissionCaseControls();
+  }
+
+  // Tiêu chí case (bỏ ngày tới hạn, điểm tối thiểu) dùng chung nên phải vẽ lại theo bộ nhớ chung.
+  function syncMissionCaseControls() {
+    var criteria = missionCaseCriteria();
+    var dueEl = document.getElementById('missionCaseIgnoreDue');
+    if (dueEl) dueEl.checked = !!criteria.ignoreDue;
+    var hint = document.getElementById('missionCaseHint');
+    if (hint) {
+      hint.innerHTML = 'Điểm case = hồ sơ tab kỳ (không tính phân loại dropdown, lượt check, hẹn). '
+        + 'Mức <b>điểm ≥ ' + (Number(criteria.minScore) || (state.caseMode === 'only' ? CASE_ONLY_DEFAULT_MIN + ' (mặc định)' : '0')) + '</b>'
+        + (criteria.ignoreDue ? ' • đang <b>🗓 bỏ ngày tới hạn</b>' : '')
+        + ' • dùng chung với trang Ưu tiên và Bản đồ.';
+    }
+  }
+
+  // ── Điểm case dùng chung với trang ưu tiên + bản đồ (window.F88Priority) ──
+  var CASE_ONLY_DEFAULT_MIN = 35;
+
+  function missionCaseCriteria() {
+    var shared = window.F88Priority;
+    return (shared && shared.criteria) || { ignoreDue: false, minScore: 0, sameWardOnly: false };
+  }
+
+  function setMissionCaseCriteria(patch) {
+    var shared = window.F88Priority;
+    if (shared && typeof shared.setCriteria === 'function') shared.setCriteria(patch);
+  }
+
+  function missionCaseScoreOf(customer) {
+    var shared = window.F88Priority;
+    if (!shared || typeof shared.caseScore !== 'function') return null;
+    return shared.caseScore(customer, { ignoreDue: !!missionCaseCriteria().ignoreDue });
+  }
+
+  function missionCaseMinScore() {
+    var min = Number(missionCaseCriteria().minScore) || 0;
+    return state.caseMode === 'only' && min <= 0 ? CASE_ONLY_DEFAULT_MIN : min;
+  }
+
+  function missionCaseBoost(info) {
+    if (state.caseMode !== 'add' || !info || !info.hasData) return 0;
+    return info.tierKey === 'very' ? 12 : (info.tierKey === 'good' ? 6 : (info.tierKey === 'poor' ? -6 : 0));
   }
 
   function buildMission(options) {
@@ -1531,10 +1600,15 @@
       // Ở cả 2 chế độ, khách HĐ lớn đều đủ tiêu chí vào tuyến (chế độ "only" còn loại bớt khách nhỏ).
       var bigQualifies = isBigContract && state.bigContractMode !== 'off';
       if (state.bigContractMode === 'only' && !isBigContract) return;
+      // Điểm case chỉ chấm khi bật tiêu chí — kỳ vài nghìn khách không bị chậm vì toLocaleString.
+      var caseInfo = state.caseMode === 'off' ? null : missionCaseScoreOf(c);
+      var caseQualifies = !!caseInfo && caseInfo.hasData &&
+        (state.caseMode === 'only' ? caseInfo.score >= missionCaseMinScore() : caseInfo.tierKey === 'very');
+      if (state.caseMode === 'only' && !caseQualifies) return;
       // Điểm kéo khách vào tuyến có cộng ưu tiên theo số lần check (0 lần / mới 1 lần).
       var checkBoost = checkCount === 0 ? 8 : (checkCount === 1 ? 4 : 0);
-      var routeScore = evalResult.score + checkBoost + (bigQualifies ? 10 : 0);
-      if (!isNew && !isCollect && !isCheckExtra && !apptTodayOrOverdue && !planToday && !apptUpcoming && !bigQualifies) return;
+      var routeScore = evalResult.score + checkBoost + (bigQualifies ? 10 : 0) + missionCaseBoost(caseInfo);
+      if (!isNew && !isCollect && !isCheckExtra && !apptTodayOrOverdue && !planToday && !apptUpcoming && !bigQualifies && !caseQualifies) return;
 
       var labelInfo = getMissionRouteLabelInfo({
         appointmentTodayOrOverdue: apptTodayOrOverdue,
@@ -1561,6 +1635,11 @@
         checkCount: checkCount,
         contractValue: contractValue,
         isBigContract: isBigContract,
+        caseScore: caseInfo ? caseInfo.score : null,
+        caseTierKey: caseInfo ? caseInfo.tierKey : '',
+        caseTierLabel: caseInfo ? caseInfo.tierLabel : '',
+        caseTierCls: caseInfo ? caseInfo.tierCls : '',
+        casePull: caseQualifies && !isNew && !isCollect && !isCheckExtra && !apptTodayOrOverdue && !planToday && !apptUpcoming && !bigQualifies,
         isNew: isNew,
         isCollect: isCollect,
         isCheckExtra: isCheckExtra,
@@ -2627,7 +2706,9 @@
       (noteText ? '<div class="info-line text-success-emphasis"><b>📝 Ghi chú:</b> ' + escapeHtml(noteText) + '</div>' : '') +
       profileLine +
       '</div>';
-    var scoreLine = '<div class="small text-secondary mb-2">⭐ Điểm ưu tiên: <b>' + stop.score + '</b> • Điểm tuyến (gồm số lần check): <b>' + (stop.routeScore != null ? stop.routeScore : stop.score) + '</b> • Check trong kỳ: <b>' + checkInfo.total + ' lần</b>' + (checkInfo.typeText ? ' (' + escapeHtml(checkInfo.typeText) + ')' : '') + ' • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
+    var scoreLine = '<div class="small text-secondary mb-2">⭐ Điểm ưu tiên: <b>' + stop.score + '</b>' +
+      (stop.caseScore !== null && stop.caseScore !== undefined ? ' • 💼 Điểm case: <b>' + stop.caseScore + '</b>' : '') +
+      ' • Điểm tuyến (gồm số lần check): <b>' + (stop.routeScore != null ? stop.routeScore : stop.score) + '</b> • Check trong kỳ: <b>' + checkInfo.total + ' lần</b>' + (checkInfo.typeText ? ' (' + escapeHtml(checkInfo.typeText) + ')' : '') + ' • Dự kiến: <b>' + escapeHtml(stop.plannedText) + '</b>' +
       (stop.appointmentUpcoming && stop.appointmentDateText ? ' • <span class="text-warning-emphasis fw-bold">📅 Check trước hẹn ' + escapeHtml(stop.appointmentDateText) + '</span>' : '') + '</div>';
     var maxPhotos = (window.F88Photos && window.F88Photos.MAX_PHOTOS) || 12;
     var cardClass = 'route-item' + (isOpen ? ' is-open' : '') + (isChecked ? ' route-item-checked' : '') + (compact ? ' route-item-working' : '');
@@ -2661,6 +2742,7 @@
             (checkInfo.hasGps ? '<span class="badge bg-success text-white">📍 GPS thật · 🏠 Đã tìm ra nhà</span>' : '') +
             (stop.gomAdded ? '<span class="badge bg-primary-subtle text-primary-emphasis border border-primary-subtle" title="Khách chưa check được gom vào tuyến theo ưu tiên ấp/xã">➕ Gom ấp/xã</span>' : '') +
             (state.bigContractMode !== 'off' && stop.isBigContract ? '<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="Hợp đồng vay ước tính ≥ ' + escapeHtml(formatMoney(BIG_CONTRACT_MIN)) + ' (dư nợ gốc + lũy kế đã thu)">💰 HĐ ' + Math.round((stop.contractValue || 0) / 1000000) + 'tr</span>' : '') +
+            (stop.caseScore !== null && stop.caseScore !== undefined ? '<span class="badge border ' + escapeHtml(stop.caseTierCls || 'bg-light text-dark') + '" title="' + escapeHtml(stop.caseTierLabel || '') + ' — chỉ dữ liệu tab kỳ' + (missionCaseCriteria().ignoreDue ? ', không tính ngày tới hạn' : '') + '">💼 ' + stop.caseScore + (stop.casePull ? ' (kéo vào tuyến)' : '') + '</span>' : '') +
             ((!checkInfo.hasAo && !checkInfo.hasGps && checkInfo.total > 0) ? '<span class="badge bg-light text-dark border">❔ Chưa rõ ảo/thật</span>' : '') +
             (noteText ? '<span class="text-secondary small text-truncate" style="max-width:200px;" title="' + escapeHtml(noteText) + '">📝 ' + escapeHtml(noteText) + '</span>' : '') +
             (!inCheckedRegion ? '<button type="button" class="route-delete-btn ms-auto" title="Xóa khách khỏi lộ trình" onclick="event.stopPropagation(); removeMissionStop(' + rowIndex + ')">🗑 Xóa</button>' : '') +
@@ -3772,6 +3854,25 @@
     showToast(msg, 'success');
   }
 
+  function onMissionCaseToggle() {
+    state.intervalMinutes = 40;
+    readMissionCriterionControls();
+    if (!window.F88Priority || typeof window.F88Priority.caseScore !== 'function') {
+      showToast('api.js chưa có bộ chấm case — bấm Ctrl+F5 để nạp bản mới.', 'danger');
+      return;
+    }
+    if (!state.routeBuilt) {
+      buildMission({ controlsOnly: true });
+      return;
+    }
+    buildMission();
+    var min = missionCaseMinScore();
+    var msg = state.caseMode === 'only'
+      ? ('💼 Chỉ giữ khách có điểm case ≥ ' + min + (missionCaseCriteria().ignoreDue ? ' (không tính ngày tới hạn)' : '') + '.')
+      : (state.caseMode === 'add' ? '💼 Đã cộng/trừ điểm tuyến theo hồ sơ case.' : 'Đã bỏ tiêu chí điểm case.');
+    showToast(msg, 'success');
+  }
+
   function startMissionRoute() {
     state.startTime = null;
     state.expandedRow = null;
@@ -3836,6 +3937,7 @@
   window.changeMissionSettings = changeMissionSettings;
   window.onMissionGomToggle = onMissionGomToggle;
   window.onMissionScopeToggle = onMissionScopeToggle;
+  window.onMissionCaseToggle = onMissionCaseToggle;
   window.toggleMissionCriteria = toggleMissionCriteria;
   window.changeMissionMonth = changeMissionMonth;
   window.reloadMissionData = reloadMissionData;

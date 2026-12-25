@@ -1,0 +1,717 @@
+[
+  {
+    "label": "B1 + Paid/ptp + 12 kỳ + hoàn trả cao",
+    "out": {
+      "score": 119,
+      "tierKey": "very",
+      "tierLabel": "🟢 Rất có khả năng đóng",
+      "tierCls": "bg-success text-white border-success",
+      "tierCss": "tier-hot",
+      "parts": [
+        {
+          "label": "💳 Paid/PTP tháng trước",
+          "value": 22
+        },
+        {
+          "label": "📦 B1",
+          "value": 18
+        },
+        {
+          "label": "🧾 Đóng 12 kỳ",
+          "value": 16
+        },
+        {
+          "label": "♻️ Hoàn trả 80%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 15 ngày",
+          "value": 12
+        },
+        {
+          "label": "💵 Đã thu 3.000.000 đ kỳ này",
+          "value": 14
+        },
+        {
+          "label": "🗓 Trả gần nhất 24 ngày trước",
+          "value": 10
+        },
+        {
+          "label": "💰 Dư nợ 20.000.000 đ",
+          "value": 6
+        },
+        {
+          "label": "🏘 Cùng tỉnh với shop",
+          "value": 4
+        },
+        {
+          "label": "📌 Tạm trú = thường trú",
+          "value": 3
+        }
+      ],
+      "hasData": true,
+      "debt": 20000000,
+      "periods": 12,
+      "recoveryRatio": 0.8,
+      "overdueDays": 15,
+      "bucket": "B1",
+      "noteCase": "Paid/ptp tháng trước",
+      "paidMonth": 3000000
+    }
+  },
+  {
+    "label": "B5 + 1 kỳ + quá hạn lâu",
+    "out": {
+      "score": -40,
+      "tierKey": "poor",
+      "tierLabel": "🔴 Hồ sơ khó đóng",
+      "tierCls": "bg-secondary-subtle text-secondary-emphasis border-secondary-subtle",
+      "tierCss": "tier-cold",
+      "parts": [
+        {
+          "label": "📦 B5",
+          "value": -16
+        },
+        {
+          "label": "🧾 Đóng 1 kỳ",
+          "value": -12
+        },
+        {
+          "label": "♻️ Hoàn trả 5%",
+          "value": -6
+        },
+        {
+          "label": "⏳ Quá hạn 900 ngày",
+          "value": -8
+        },
+        {
+          "label": "🗓 Trả gần nhất 1057 ngày trước",
+          "value": -4
+        },
+        {
+          "label": "💰 Dư nợ 60.000.000 đ",
+          "value": 6
+        }
+      ],
+      "hasData": true,
+      "debt": 60000000,
+      "periods": 1,
+      "recoveryRatio": 0.047619047619047616,
+      "overdueDays": 900,
+      "bucket": "B5",
+      "noteCase": "",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "B3 New + 3 kỳ + nợ nhỏ",
+    "out": {
+      "score": 41,
+      "tierKey": "good",
+      "tierLabel": "🟡 Có khả năng đóng",
+      "tierCls": "bg-warning-subtle text-warning-emphasis border-warning-subtle",
+      "tierCss": "tier-warm",
+      "parts": [
+        {
+          "label": "🆕 B3 New",
+          "value": 6
+        },
+        {
+          "label": "📦 B3",
+          "value": 6
+        },
+        {
+          "label": "🧾 Đóng 3 kỳ",
+          "value": 3
+        },
+        {
+          "label": "♻️ Hoàn trả 92%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 45 ngày",
+          "value": 8
+        },
+        {
+          "label": "🗓 Trả gần nhất 44 ngày trước",
+          "value": 6
+        },
+        {
+          "label": "💰 Dư nợ 800.000 đ",
+          "value": -2
+        }
+      ],
+      "hasData": true,
+      "debt": 800000,
+      "periods": 3,
+      "recoveryRatio": 0.9183673469387755,
+      "overdueDays": 45,
+      "bucket": "B3",
+      "noteCase": "B3 New",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "B4 + 8 kỳ + hoàn trả 40%",
+    "out": {
+      "score": 37,
+      "tierKey": "good",
+      "tierLabel": "🟡 Có khả năng đóng",
+      "tierCls": "bg-warning-subtle text-warning-emphasis border-warning-subtle",
+      "tierCss": "tier-warm",
+      "parts": [
+        {
+          "label": "🔁 Thuyên chuyển",
+          "value": 4
+        },
+        {
+          "label": "📦 B4",
+          "value": -8
+        },
+        {
+          "label": "🧾 Đóng 8 kỳ",
+          "value": 12
+        },
+        {
+          "label": "♻️ Hoàn trả 40%",
+          "value": 10
+        },
+        {
+          "label": "⏳ Quá hạn 130 ngày",
+          "value": 3
+        },
+        {
+          "label": "💵 Đã thu 500.000 đ kỳ này",
+          "value": 10
+        },
+        {
+          "label": "🗓 Trả gần nhất 202 ngày trước",
+          "value": -4
+        },
+        {
+          "label": "💰 Dư nợ 60.000.000 đ",
+          "value": 6
+        },
+        {
+          "label": "🏘 Cùng tỉnh với shop",
+          "value": 4
+        }
+      ],
+      "hasData": true,
+      "debt": 60000000,
+      "periods": 8,
+      "recoveryRatio": 0.4,
+      "overdueDays": 130,
+      "bucket": "B4",
+      "noteCase": "Thuyên chuyển",
+      "paidMonth": 500000
+    }
+  },
+  {
+    "label": "11 kỳ, nợ 20tr, quá hạn 200",
+    "out": {
+      "score": 40,
+      "tierKey": "good",
+      "tierLabel": "🟡 Có khả năng đóng",
+      "tierCls": "bg-warning-subtle text-warning-emphasis border-warning-subtle",
+      "tierCss": "tier-warm",
+      "parts": [
+        {
+          "label": "📦 B2",
+          "value": 14
+        },
+        {
+          "label": "🧾 Đóng 11 kỳ",
+          "value": 12
+        },
+        {
+          "label": "♻️ Hoàn trả 86%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 200 ngày",
+          "value": -2
+        },
+        {
+          "label": "🗓 Trả gần nhất 354 ngày trước",
+          "value": -4
+        },
+        {
+          "label": "💰 Dư nợ 20.000.000 đ",
+          "value": 6
+        }
+      ],
+      "hasData": true,
+      "debt": 20000000,
+      "periods": 11,
+      "recoveryRatio": 0.8571428571428571,
+      "overdueDays": 200,
+      "bucket": "B2",
+      "noteCase": "",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "5 kỳ, hoàn trả 65%",
+    "out": {
+      "score": 74,
+      "tierKey": "very",
+      "tierLabel": "🟢 Rất có khả năng đóng",
+      "tierCls": "bg-success text-white border-success",
+      "tierCss": "tier-hot",
+      "parts": [
+        {
+          "label": "📦 B2",
+          "value": 14
+        },
+        {
+          "label": "🧾 Đóng 5 kỳ",
+          "value": 8
+        },
+        {
+          "label": "♻️ Hoàn trả 65%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 75 ngày",
+          "value": 8
+        },
+        {
+          "label": "💵 Đã thu 1.200.000 đ kỳ này",
+          "value": 14
+        },
+        {
+          "label": "🗓 Trả gần nhất 15 ngày trước",
+          "value": 10
+        },
+        {
+          "label": "💰 Dư nợ 38.000.000 đ",
+          "value": 6
+        }
+      ],
+      "hasData": true,
+      "debt": 38000000,
+      "periods": 5,
+      "recoveryRatio": 0.6481481481481481,
+      "overdueDays": 75,
+      "bucket": "B2",
+      "noteCase": "",
+      "paidMonth": 1200000
+    }
+  },
+  {
+    "label": "2 kỳ, hoàn trả 5%",
+    "out": {
+      "score": -12,
+      "tierKey": "poor",
+      "tierLabel": "🔴 Hồ sơ khó đóng",
+      "tierCls": "bg-secondary-subtle text-secondary-emphasis border-secondary-subtle",
+      "tierCss": "tier-cold",
+      "parts": [
+        {
+          "label": "📦 B3",
+          "value": 6
+        },
+        {
+          "label": "🧾 Đóng 2 kỳ",
+          "value": -12
+        },
+        {
+          "label": "♻️ Hoàn trả 5%",
+          "value": -6
+        },
+        {
+          "label": "⏳ Quá hạn 360 ngày",
+          "value": -2
+        },
+        {
+          "label": "🗓 Trả gần nhất 1203 ngày trước",
+          "value": -4
+        },
+        {
+          "label": "💰 Dư nợ 38.000.000 đ",
+          "value": 6
+        }
+      ],
+      "hasData": true,
+      "debt": 38000000,
+      "periods": 2,
+      "recoveryRatio": 0.05,
+      "overdueDays": 360,
+      "bucket": "B3",
+      "noteCase": "",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "Không số kỳ, không dư nợ",
+    "out": {
+      "score": 0,
+      "tierKey": "unknown",
+      "tierLabel": "⚪ Chưa có dữ liệu hồ sơ",
+      "tierCls": "bg-light text-dark border-secondary-subtle",
+      "tierCss": "tier-cold",
+      "parts": [],
+      "hasData": false,
+      "debt": 0,
+      "periods": null,
+      "recoveryRatio": null,
+      "overdueDays": 0,
+      "bucket": "",
+      "noteCase": "",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "Chưa quá hạn (0 ngày)",
+    "out": {
+      "score": 86,
+      "tierKey": "very",
+      "tierLabel": "🟢 Rất có khả năng đóng",
+      "tierCls": "bg-success text-white border-success",
+      "tierCss": "tier-hot",
+      "parts": [
+        {
+          "label": "📦 B1",
+          "value": 18
+        },
+        {
+          "label": "🧾 Đóng 14 kỳ",
+          "value": 16
+        },
+        {
+          "label": "♻️ Hoàn trả 96%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 0 ngày",
+          "value": 12
+        },
+        {
+          "label": "💵 Đã thu 2.000.000 đ kỳ này",
+          "value": 14
+        },
+        {
+          "label": "🗓 Trả gần nhất 5 ngày trước",
+          "value": 10
+        },
+        {
+          "label": "💰 Dư nợ 9.000.000 đ",
+          "value": 2
+        }
+      ],
+      "hasData": true,
+      "debt": 9000000,
+      "periods": 14,
+      "recoveryRatio": 0.9569377990430622,
+      "overdueDays": 0,
+      "bucket": "B1",
+      "noteCase": "",
+      "paidMonth": 2000000
+    }
+  },
+  {
+    "label": "Quá hạn 1200+",
+    "out": {
+      "score": 18,
+      "tierKey": "watch",
+      "tierLabel": "🟠 Cần nuôi – chưa rõ",
+      "tierCls": "bg-info-subtle text-info-emphasis border-info-subtle",
+      "tierCss": "tier-normal",
+      "parts": [
+        {
+          "label": "💳 Paid/PTP tháng trước",
+          "value": 22
+        },
+        {
+          "label": "📦 B5",
+          "value": -16
+        },
+        {
+          "label": "🧾 Đóng 20 kỳ",
+          "value": 16
+        },
+        {
+          "label": "♻️ Hoàn trả 97%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 1500 ngày",
+          "value": -14
+        },
+        {
+          "label": "🗓 Trả gần nhất 1819 ngày trước",
+          "value": -4
+        }
+      ],
+      "hasData": true,
+      "debt": 4000000,
+      "periods": 20,
+      "recoveryRatio": 0.974025974025974,
+      "overdueDays": 1500,
+      "bucket": "B5",
+      "noteCase": "Paid/ptp tháng trước",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "Ngày hẹn kiểu slash + chữ",
+    "out": {
+      "score": 62,
+      "tierKey": "very",
+      "tierLabel": "🟢 Rất có khả năng đóng",
+      "tierCls": "bg-success text-white border-success",
+      "tierCss": "tier-hot",
+      "parts": [
+        {
+          "label": "📦 B2",
+          "value": 14
+        },
+        {
+          "label": "🧾 Đóng 9 kỳ",
+          "value": 12
+        },
+        {
+          "label": "♻️ Hoàn trả 50%",
+          "value": 10
+        },
+        {
+          "label": "⏳ Quá hạn 87 ngày",
+          "value": 8
+        },
+        {
+          "label": "💵 Đã thu 1 đ kỳ này",
+          "value": 10
+        },
+        {
+          "label": "🗓 Trả gần nhất 20 ngày trước",
+          "value": 10
+        },
+        {
+          "label": "💰 Dư nợ 12 đ",
+          "value": -2
+        }
+      ],
+      "hasData": true,
+      "debt": 12,
+      "periods": 9,
+      "recoveryRatio": 0.5,
+      "overdueDays": 87,
+      "bucket": "B2",
+      "noteCase": "",
+      "paidMonth": 1
+    }
+  },
+  {
+    "label": "Chỉ có WARD, không tỉnh",
+    "out": {
+      "score": 31,
+      "tierKey": "watch",
+      "tierLabel": "🟠 Cần nuôi – chưa rõ",
+      "tierCls": "bg-info-subtle text-info-emphasis border-info-subtle",
+      "tierCss": "tier-normal",
+      "parts": [
+        {
+          "label": "📦 B3",
+          "value": 6
+        },
+        {
+          "label": "🧾 Đóng 6 kỳ",
+          "value": 8
+        },
+        {
+          "label": "⏳ Quá hạn 30 ngày",
+          "value": 12
+        },
+        {
+          "label": "💰 Dư nợ 5.000.000 đ",
+          "value": 2
+        },
+        {
+          "label": "📌 Tạm trú = thường trú",
+          "value": 3
+        }
+      ],
+      "hasData": true,
+      "debt": 5000000,
+      "periods": 6,
+      "recoveryRatio": null,
+      "overdueDays": 30,
+      "bucket": "B3",
+      "noteCase": "",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "Dư nợ 0",
+    "out": {
+      "score": 33,
+      "tierKey": "watch",
+      "tierLabel": "🟠 Cần nuôi – chưa rõ",
+      "tierCls": "bg-info-subtle text-info-emphasis border-info-subtle",
+      "tierCss": "tier-normal",
+      "parts": [
+        {
+          "label": "📦 B1",
+          "value": 18
+        },
+        {
+          "label": "🧾 Đóng 4 kỳ",
+          "value": 3
+        },
+        {
+          "label": "⏳ Quá hạn 10 ngày",
+          "value": 12
+        }
+      ],
+      "hasData": true,
+      "debt": 0,
+      "periods": 4,
+      "recoveryRatio": null,
+      "overdueDays": 10,
+      "bucket": "B1",
+      "noteCase": "",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "Không có Note_case nhưng B1",
+    "out": {
+      "score": 62,
+      "tierKey": "very",
+      "tierLabel": "🟢 Rất có khả năng đóng",
+      "tierCls": "bg-success text-white border-success",
+      "tierCss": "tier-hot",
+      "parts": [
+        {
+          "label": "📦 B1",
+          "value": 18
+        },
+        {
+          "label": "🧾 Đóng 7 kỳ",
+          "value": 8
+        },
+        {
+          "label": "♻️ Hoàn trả 75%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 20 ngày",
+          "value": 12
+        },
+        {
+          "label": "🗓 Trả gần nhất 76 ngày trước",
+          "value": 6
+        },
+        {
+          "label": "💰 Dư nợ 10.000.000 đ",
+          "value": 4
+        }
+      ],
+      "hasData": true,
+      "debt": 10000000,
+      "periods": 7,
+      "recoveryRatio": 0.75,
+      "overdueDays": 20,
+      "bucket": "B1",
+      "noteCase": "",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "Tỉnh shop khớp hộ khẩu",
+    "out": {
+      "score": 88,
+      "tierKey": "very",
+      "tierLabel": "🟢 Rất có khả năng đóng",
+      "tierCls": "bg-success text-white border-success",
+      "tierCss": "tier-hot",
+      "parts": [
+        {
+          "label": "💳 Paid/PTP tháng trước",
+          "value": 22
+        },
+        {
+          "label": "📦 B2",
+          "value": 14
+        },
+        {
+          "label": "🧾 Đóng 10 kỳ",
+          "value": 12
+        },
+        {
+          "label": "♻️ Hoàn trả 89%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 40 ngày",
+          "value": 8
+        },
+        {
+          "label": "🗓 Trả gần nhất 20 ngày trước",
+          "value": 10
+        },
+        {
+          "label": "💰 Dư nợ 11.000.000 đ",
+          "value": 4
+        },
+        {
+          "label": "🏘 Cùng tỉnh với shop",
+          "value": 4
+        }
+      ],
+      "hasData": true,
+      "debt": 11000000,
+      "periods": 10,
+      "recoveryRatio": 0.8910891089108911,
+      "overdueDays": 40,
+      "bucket": "B2",
+      "noteCase": "Paid/ptp tháng trước",
+      "paidMonth": 0
+    }
+  },
+  {
+    "label": "Trả gần nhất 200 ngày trước",
+    "out": {
+      "score": 34,
+      "tierKey": "watch",
+      "tierLabel": "🟠 Cần nuôi – chưa rõ",
+      "tierCls": "bg-info-subtle text-info-emphasis border-info-subtle",
+      "tierCss": "tier-normal",
+      "parts": [
+        {
+          "label": "📦 B3",
+          "value": 6
+        },
+        {
+          "label": "🧾 Đóng 6 kỳ",
+          "value": 8
+        },
+        {
+          "label": "♻️ Hoàn trả 78%",
+          "value": 14
+        },
+        {
+          "label": "⏳ Quá hạn 50 ngày",
+          "value": 8
+        },
+        {
+          "label": "🗓 Trả gần nhất 207 ngày trước",
+          "value": -4
+        },
+        {
+          "label": "💰 Dư nợ 7.000.000 đ",
+          "value": 2
+        }
+      ],
+      "hasData": true,
+      "debt": 7000000,
+      "periods": 6,
+      "recoveryRatio": 0.78125,
+      "overdueDays": 50,
+      "bucket": "B3",
+      "noteCase": "",
+      "paidMonth": 0
+    }
+  }
+]

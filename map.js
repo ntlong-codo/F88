@@ -11,6 +11,8 @@ window.mapState = {
   focusedCustomerRow: null,
   mapVisibleCount: 20,
   priorityRanks: {},
+  caseScores: null,
+  caseAnchor: '',
   paymentPeriodsData: null
 };
 
@@ -1168,6 +1170,7 @@ function buildCustomerPopupHtml(customer) {
       </div>
 
       <div style="display:flex; flex-wrap:wrap; gap:5px; margin-bottom:6px;">
+        ${mapCaseBadgeHtml(customer) || ''}
         ${provinceBadgeHtml || ''}
         ${tamTruBadgeHtml || ''}
       </div>
@@ -1601,6 +1604,156 @@ function hasMapPriorityClassification(customer) {
   return true;
 }
 
+// ── Tiêu chí case trên bản đồ (dùng chung F88Priority.criteria với trang ưu tiên/nhiệm vụ) ──
+function mapCaseEngine() {
+  const shared = window.F88Priority;
+  return shared && typeof shared.caseScore === 'function' ? shared : null;
+}
+
+function mapCriteria() {
+  const shared = window.F88Priority;
+  return (shared && shared.criteria) || { ignoreDue: false, minScore: 0, sameWardOnly: false };
+}
+
+function setMapCriteria(patch) {
+  const shared = window.F88Priority;
+  if (shared && typeof shared.setCriteria === 'function') return shared.setCriteria(patch);
+  return mapCriteria();
+}
+
+// Chấm 1 lần mỗi khách cho cả lượt sắp + hiển thị (danh sách có thể vài nghìn dòng).
+function buildMapCaseScores(rows) {
+  const engine = mapCaseEngine();
+  const out = new Map();
+  if (!engine) return out;
+  const opts = { ignoreDue: !!mapCriteria().ignoreDue };
+  rows.forEach((customer) => out.set(customer, engine.caseScore(customer, opts)));
+  return out;
+}
+
+function getMapCaseScore(customer) {
+  const scores = window.mapState.caseScores;
+  if (!scores || typeof scores.get !== 'function') return null;
+  return scores.get(customer) || null;
+}
+
+// Sắp theo điểm case + áp các tiêu chí chung (điểm tối thiểu, bỏ ngày tới hạn, chỉ 1 ấp).
+function applyMapCaseRanking(rows) {
+  const engine = mapCaseEngine();
+  if (!engine) {
+    setMapCriteriaNote('⚠️ Không tìm thấy bộ chấm case trong <code>api.js</code> — bấm <b>Ctrl+F5</b> để nạp bản mới.');
+    return rows;
+  }
+  const criteria = mapCriteria();
+  window.mapState.caseScores = buildMapCaseScores(rows);
+  const scored = rows.map((customer) => ({ customer, info: window.mapState.caseScores.get(customer) }));
+  scored.sort((a, b) => {
+    const sa = a.info ? a.info.score : -999;
+    const sb = b.info ? b.info.score : -999;
+    if (sb !== sa) return sb - sa;
+    const debtA = a.info ? (a.info.debt || 0) : 0;
+    const debtB = b.info ? (b.info.debt || 0) : 0;
+    if (debtB !== debtA) return debtB - debtA;
+    return String(a.customer.Ten_khach_hang || '').localeCompare(String(b.customer.Ten_khach_hang || ''), 'vi');
+  });
+
+  const minScore = Number(criteria.minScore) || 0;
+  let list = minScore > 0 ? scored.filter((item) => item.info && item.info.score >= minScore) : scored;
+  if (criteria.sameWardOnly && list.length) {
+    const anchorItem = list.filter((item) => engine.wardOf(item.customer).hasAp)[0] || null;
+    if (anchorItem) {
+      const anchor = engine.wardOf(anchorItem.customer);
+      window.mapState.caseAnchor = anchor.fullLabel;
+      list = list.filter((item) => engine.sameWard(anchorItem.customer, item.customer));
+    } else {
+      window.mapState.caseAnchor = '';
+    }
+  }
+
+  const kept = list.map((item) => item.customer);
+  kept.forEach((customer, index) => {
+    const rowIndex = customer.rowIndex || customer['rowIndex'];
+    if (rowIndex !== undefined && rowIndex !== null) window.mapState.priorityRanks[String(rowIndex)] = index + 1;
+  });
+
+  let very = 0;
+  let good = 0;
+  list.forEach((item) => {
+    if (!item.info) return;
+    if (item.info.tierKey === 'very') very++;
+    else if (item.info.tierKey === 'good') good++;
+  });
+  let note = '💼 <b>Theo tình trạng case</b> (chỉ dữ liệu tab kỳ – không tính phân loại dropdown, lượt check, hẹn). 🟢 '
+    + very + ' • 🟡 ' + good + ' • ' + kept.length + '/' + rows.length + ' khách';
+  if (criteria.ignoreDue) note += ' • 🗓 không phân biệt ngày tới hạn';
+  if (minScore > 0) note += ' • điểm case ≥ ' + minScore;
+  if (criteria.sameWardOnly) {
+    note += window.mapState.caseAnchor
+      ? (' • 🏘 chỉ ấp <b>' + escapeHtml(window.mapState.caseAnchor) + '</b>')
+      : ' • ⚠️ Chưa xác định được ấp mốc (thiếu cột ấp) nên chưa lọc được cùng ấp';
+  }
+  setMapCriteriaNote(note);
+  return kept;
+}
+
+function mapCaseBadgeHtml(customer) {
+  const info = getMapCaseScore(customer);
+  if (!info) return '';
+  return `<span class="badge border ${info.tierCls}" title="Điểm case theo hồ sơ kỳ${info.ignoreDue ? ' (không tính ngày tới hạn)' : ''}">💼 ${info.score}</span>`;
+}
+
+function setMapCriteriaNote(html) {
+  const el = document.getElementById('mapCriteriaNote');
+  if (el) el.innerHTML = html || '';
+}
+
+function syncMapCaseControls(active) {
+  const criteria = mapCriteria();
+  const minSel = document.getElementById('mapCaseMinScore');
+  if (minSel) {
+    minSel.classList.toggle('d-none', !active);
+    minSel.value = String(Number(criteria.minScore) || 0);
+  }
+  const buttons = [
+    ['mapCaseDueBtn', !!criteria.ignoreDue, '🗓', ' Bỏ ngày tới hạn',
+      criteria.ignoreDue ? 'Đang bỏ hạng tử ⏳ quá hạn khỏi điểm case' : 'Không phân biệt ngày tới hạn (bỏ ⏳ quá hạn khỏi điểm case)'],
+    ['mapCaseWardBtn', !!criteria.sameWardOnly, '🏘', ' Cùng ấp',
+      criteria.sameWardOnly ? 'Đang giới hạn vào 1 ấp — bấm để hiện lại tất cả ấp' : 'Chỉ hiện khách cùng ấp với khách điểm case cao nhất']
+  ];
+  buttons.forEach(([id, on, icon, label, title]) => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.classList.toggle('d-none', !active);
+    btn.classList.toggle('btn-danger', on);
+    btn.classList.toggle('text-white', on);
+    btn.classList.toggle('fw-bold', on);
+    btn.classList.toggle('btn-outline-secondary', !on);
+    btn.setAttribute('aria-pressed', String(on));
+    btn.title = title;
+    btn.textContent = icon + label + (on ? ' ✓' : '');
+  });
+}
+
+function toggleMapCaseIgnoreDue() {
+  const next = !mapCriteria().ignoreDue;
+  setMapCriteria({ ignoreDue: next });
+  filterAndRenderMap();
+  showToast(next ? 'Đang xếp case mà không cần biết nợ tới hạn hay chưa.' : 'Điểm case có tính ngày tới hạn.', 'info');
+}
+
+function toggleMapCaseSameWard() {
+  const next = !mapCriteria().sameWardOnly;
+  setMapCriteria({ sameWardOnly: next });
+  window.mapState.mapVisibleCount = 20;
+  filterAndRenderMap();
+  showToast(next ? 'Đang giới hạn vào 1 ấp (ấp của khách điểm case cao nhất).' : 'Đã hiện lại khách ở mọi ấp.', 'info');
+}
+
+function changeMapCaseMinScore(value) {
+  setMapCriteria({ minScore: Number(value) || 0 });
+  filterAndRenderMap();
+}
+
 function getMapPriorityRank(customer) {
   const rowIndex = customer && (customer.rowIndex || customer['rowIndex']);
   if (rowIndex === undefined || rowIndex === null) return 0;
@@ -1851,9 +2004,12 @@ function filterAndRenderMap() {
     sortedFiltered = sortCustomersByDistance(sortedFiltered);
   }
   window.mapState.priorityRanks = {};
+  window.mapState.caseScores = new Map();
+  window.mapState.caseAnchor = '';
   let displayFiltered = sortedFiltered;
   if (priorityOnly) {
     const priorityMode = document.getElementById('mapPriorityMode')?.value || 'nearest20';
+    syncMapCaseControls(priorityMode === 'case');
     if (priorityMode === 'ranked') {
       displayFiltered = [...sortedFiltered].sort((a, b) => getMapCustomerPriorityScore(b) - getMapCustomerPriorityScore(a));
       displayFiltered.forEach((customer, index) => {
@@ -1864,7 +2020,13 @@ function filterAndRenderMap() {
       });
     } else if (priorityMode === 'nearest20') {
       displayFiltered = sortedFiltered.slice(0, 20);
+    } else if (priorityMode === 'case') {
+      displayFiltered = applyMapCaseRanking(sortedFiltered);
     }
+    if (priorityMode !== 'case') setMapCriteriaNote('');
+  } else {
+    syncMapCaseControls(false);
+    setMapCriteriaNote('');
   }
   window.mapState.filteredData = displayFiltered;
   let visibleData;
@@ -1985,7 +2147,7 @@ function renderMapList(data) {
         <div class="customer-summary-row" onclick="toggleMapCustomerDetails('${detailId}')">
           <div class="customer-summary-main">
             <p class="customer-name">${priorityRank ? `<span class="badge bg-primary me-1" title="Thứ tự ưu tiên">#${priorityRank}</span>` : ''}${escapeHtml(name)}</p>
-            <div class="customer-phone">${escapeHtml(ap)} • ${escapeHtml(xa)}</div>
+            <div class="customer-phone">${mapCaseBadgeHtml(customer)} ${escapeHtml(ap)} • ${escapeHtml(xa)}</div>
           </div>
           <div class="customer-summary-side">
             <div class="distance-pill">📍 ${escapeHtml(kmText)}</div>
@@ -2251,6 +2413,9 @@ function resetMapFilters() {
   const priorityModeSelect = document.getElementById('mapPriorityMode');
   if (priorityModeSelect) priorityModeSelect.value = 'nearest20';
   window.mapState.priorityRanks = {};
+  window.mapState.caseScores = new Map();
+  window.mapState.caseAnchor = '';
+  setMapCriteriaNote('');
   window.mapState.mapVisibleCount = 20;
   loadMapDataAndRender();
   showToast('Đã đặt lại bộ lọc bản đồ.', 'secondary');
@@ -2290,6 +2455,9 @@ window.openCustomerDirections = openCustomerDirections;
 window.doMapCustomerCheckGps = doMapCustomerCheckGps;
 window.doMapCustomerCheckAo = doMapCustomerCheckAo;
 window.resetMapFilters = resetMapFilters;
+window.toggleMapCaseIgnoreDue = toggleMapCaseIgnoreDue;
+window.toggleMapCaseSameWard = toggleMapCaseSameWard;
+window.changeMapCaseMinScore = changeMapCaseMinScore;
 
 window.refreshAfterOfflineFlush = function () {
   if (typeof loadMapDataAndRender === 'function') {

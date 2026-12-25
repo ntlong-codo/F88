@@ -677,9 +677,201 @@
     };
   }
 
+  // ── Điểm "tình trạng case" dùng chung cho ưu tiên / map / nhiệm vụ ──────
+  // Chỉ chấm dữ liệu có sẵn trong tab kỳ (note_case, bucket, số kỳ đã đóng, tỷ lệ hoàn
+  // trả, ngày quá hạn, tiền đã thu, ngày trả gần nhất, dư nợ, địa chỉ). KHÔNG dùng phân
+  // loại dropdown, lượt check, hẹn/kế hoạch — để các trang xếp cùng một hồ sơ thanh toán.
+  var CASE_BUCKETS = { B1: 18, B2: 14, B3: 6, B4: -8, B5: -16 };
+  var CASE_TIERS = {
+    very: { label: '🟢 Rất có khả năng đóng', cls: 'bg-success text-white border-success', css: 'tier-hot' },
+    good: { label: '🟡 Có khả năng đóng', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle', css: 'tier-warm' },
+    watch: { label: '🟠 Cần nuôi – chưa rõ', cls: 'bg-info-subtle text-info-emphasis border-info-subtle', css: 'tier-normal' },
+    poor: { label: '🔴 Hồ sơ khó đóng', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle', css: 'tier-cold' },
+    unknown: { label: '⚪ Chưa có dữ liệu hồ sơ', cls: 'bg-light text-dark border-secondary-subtle', css: 'tier-cold' }
+  };
+
+  function moneyText(value) {
+    return Math.round(Number(value) || 0).toLocaleString('vi-VN') + ' đ';
+  }
+
+  function overdueDaysOf(customer) {
+    var raw = getField(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han']);
+    var num = Number(String(raw == null ? '' : raw).replace(/[^\d.-]/g, ''));
+    return Number.isFinite(num) && num > 0 ? num : 0;
+  }
+
+  function paidPeriodsOf(customer) {
+    var raw = getField(customer, ['So_ky_da_dong', 'So_ky_thanh_toan', 'paid_periods']);
+    if (raw === '' || raw === undefined) return null;
+    var num = Number(String(raw).replace(/[^\d.-]/g, ''));
+    return Number.isFinite(num) ? Math.max(0, Math.floor(num)) : null;
+  }
+
+  function caseScore(customer, options) {
+    options = options || {};
+    var parts = [];
+    var score = 0;
+    function add(label, value) {
+      score += value;
+      parts.push({ label: label, value: value });
+    }
+
+    var noteCase = toText(getField(customer, ['Note_case', 'Note case', 'Ghi_chu_case']));
+    if (noteCase === 'Paid/ptp tháng trước') add('💳 Paid/PTP tháng trước', 22);
+    else if (noteCase === 'B3 New') add('🆕 B3 New', 6);
+    else if (noteCase === 'Thuyên chuyển') add('🔁 Thuyên chuyển', 4);
+
+    var bucketOriginal = toText(getField(customer, ['Bucket_goc', 'Bucket_phan_bo', 'Bucket']));
+    var bucketRaw = toText(getField(customer, ['Bucket_hien_tai', 'Bucket_phan_bo (2)'])) || bucketOriginal;
+    var bucketKey = String(bucketRaw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (CASE_BUCKETS.hasOwnProperty(bucketKey)) add('📦 ' + bucketKey, CASE_BUCKETS[bucketKey]);
+
+    var periods = paidPeriodsOf(customer);
+    if (periods !== null && periods !== undefined) {
+      add('🧾 Đóng ' + periods + ' kỳ', periods >= 12 ? 16 : (periods >= 8 ? 12 : (periods >= 5 ? 8 : (periods >= 3 ? 3 : -12))));
+    }
+
+    var debtRaw = getField(customer, ['Du_no_goc', 'Du_no_phan_bo', 'Du_no', 'Dư nợ gốc']);
+    var recoveryRaw = getField(customer, [
+      'TOTAL_RECOVERY', 'TOTAL_RECOVERY(Tổng tiền đã thanh toán)', 'Tong_tien_da_thanh_toan', 'Tổng tiền đã thanh toán'
+    ]);
+    var hasDebtData = toText(debtRaw) !== '';
+    var hasRecoveryData = toText(recoveryRaw) !== '';
+    var debt = hasDebtData ? parseMoney(debtRaw) : 0;
+    var totalRecovery = hasRecoveryData ? parseMoney(recoveryRaw) : 0;
+    var original = hasDebtData && hasRecoveryData ? debt + totalRecovery : 0;
+    var recoveryRatio = original > 0 ? totalRecovery / original : null;
+    if (recoveryRatio !== null && recoveryRatio !== undefined) {
+      var r = recoveryRatio;
+      add('♻️ Hoàn trả ' + Math.round(r * 100) + '%', r >= 0.6 ? 14 : (r >= 0.4 ? 10 : (r >= 0.2 ? 5 : (r >= 0.1 ? 0 : -6))));
+    }
+
+    // Tiêu chí "không cần phân biệt ngày tới hạn" = bỏ đúng hạng tử ⏳ này, giữ nguyên phần còn lại.
+    var dueRawText = String(getField(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han']) || '').trim();
+    var dueDigits = dueRawText.replace(/[^\d.-]/g, '');
+    var dueNum = Number(dueDigits);
+    var overdueDays = overdueDaysOf(customer);
+    if (!options.ignoreDue && dueDigits !== '' && Number.isFinite(dueNum)) {
+      add('⏳ Quá hạn ' + overdueDays + ' ngày',
+        overdueDays <= 30 ? 12 : (overdueDays <= 90 ? 8 : (overdueDays <= 180 ? 3 : (overdueDays <= 365 ? -2 : (overdueDays <= 1200 ? -8 : -14)))));
+    }
+
+    var paidMonth = parseMoney(getField(customer, ['So_tien_thanh_toan', 'So_tien_thanh_toan_ky_nay']));
+    if (paidMonth > 0) add('💵 Đã thu ' + moneyText(paidMonth) + ' kỳ này', paidMonth >= 1000000 ? 14 : 10);
+
+    var lastPaymentDate = parseDate(getField(customer, ['LAST_DATE', 'Ngay_thanh_toan_cuoi', 'Ngày thanh toán cuối']));
+    if (lastPaymentDate) {
+      var daysSince = Math.round((dateOnly(new Date()) - dateOnly(lastPaymentDate)) / 86400000);
+      if (daysSince >= 0) add('🗓 Trả gần nhất ' + daysSince + ' ngày trước', daysSince <= 30 ? 10 : (daysSince <= 90 ? 6 : (daysSince <= 180 ? 2 : -4)));
+    }
+
+    if (hasDebtData && debt > 0) {
+      var mv = debt >= 20000000 ? 6 : (debt >= 10000000 ? 4 : (debt >= 5000000 ? 2 : (debt < 1000000 ? -2 : 0)));
+      if (mv !== 0) add('💰 Dư nợ ' + moneyText(debt), mv);
+    }
+
+    var pTam = normalizePlace(getField(customer, ['PROVINCE_TAM_TRU', 'Tinh_Tam_Tru']));
+    var pHo = normalizePlace(getField(customer, ['PROVINCE_HO_KHAU', 'Tinh_Ho_Khau', 'TinhThuongTru']));
+    var pShop = normalizePlace(getField(customer, ['PROVINCE_SHOP', 'Tinh_Shop']));
+    var wardTam = normalizePlace(getField(customer, ['WARD_TAM_TRU']));
+    var wardHo = normalizePlace(getField(customer, ['WARD_HO_KHAU']));
+    if (pShop && (pTam === pShop || pHo === pShop)) add('🏘 Cùng tỉnh với shop', 4);
+    if ((wardTam && wardHo && wardTam === wardHo) || (pTam && pHo && pTam === pHo)) add('📌 Tạm trú = thường trú', 3);
+
+    var hasCaseData = parts.length > 0;
+    var tierKey = !hasCaseData ? 'unknown' : (score >= 55 ? 'very' : (score >= 35 ? 'good' : (score >= 15 ? 'watch' : 'poor')));
+    var tier = CASE_TIERS[tierKey];
+
+    return {
+      score: score,
+      tierKey: tierKey,
+      tierLabel: tier.label,
+      tierCls: tier.cls,
+      tierCss: tier.css,
+      parts: parts,
+      hasData: hasCaseData,
+      debt: debt,
+      periods: periods,
+      recoveryRatio: recoveryRatio,
+      overdueDays: overdueDays,
+      bucket: bucketKey,
+      noteCase: noteCase,
+      paidMonth: paidMonth,
+      ignoreDue: !!options.ignoreDue
+    };
+  }
+
+  // Ấp = WARD_HO_KHAU_AP_NEW, lùi về ấp cũ rồi xã; key giống hệt công thức hamletKey của nhiệm vụ.
+  function wardOf(customer) {
+    var apNew = toText(getField(customer, ['WARD_HO_KHAU_AP_NEW']));
+    var apOld = toText(getField(customer, ['WARD_HO_KHAU_AP_OLD']));
+    var commune = toText(getField(customer, ['WARD_HO_KHAU'])) || toText(getField(customer, ['WARD_TAM_TRU']));
+    var ap = apNew || apOld;
+    return {
+      ap: ap,
+      apNew: apNew,
+      apOld: apOld,
+      commune: commune,
+      label: ap || 'Chưa rõ ấp',
+      fullLabel: ap ? (commune && normalizePlace(commune) !== normalizePlace(ap) ? ap + ' • ' + commune : ap) : ('Chưa có ấp' + (commune ? ' • ' + commune : '')),
+      hasAp: !!ap,
+      key: normalizePlace((ap || commune) + '|' + commune)
+    };
+  }
+
+  function sameWard(a, b) {
+    if (!a || !b) return false;
+    var wa = wardOf(a);
+    var wb = wardOf(b);
+    if (!wa.hasAp || !wb.hasAp) return false;
+    return wa.key === wb.key;
+  }
+
+  // Bộ tiêu chí case dùng chung: trang nào bật cũng ghi lại để ưu tiên / map / nhiệm vụ giữ nguyên.
+  var CRITERIA_KEY = 'f88_priority_criteria_v1';
+  var DEFAULT_CRITERIA = { ignoreDue: false, minScore: 0, sameWardOnly: false };
+
+  function readCriteria() {
+    try {
+      var raw = localStorage.getItem(CRITERIA_KEY);
+      var parsed = raw ? JSON.parse(raw) : null;
+      return {
+        ignoreDue: !!(parsed && parsed.ignoreDue),
+        minScore: parsed ? Math.max(0, Number(parsed.minScore) || 0) : 0,
+        sameWardOnly: !!(parsed && parsed.sameWardOnly)
+      };
+    } catch (error) {
+      return { ignoreDue: false, minScore: 0, sameWardOnly: false };
+    }
+  }
+
+  function setCriteria(patch) {
+    Object.keys(patch || {}).forEach(function (key) {
+      if (!DEFAULT_CRITERIA.hasOwnProperty(key)) return;
+      criteria[key] = patch[key];
+    });
+    if (criteria.ignoreDue === undefined) criteria.ignoreDue = false;
+    criteria.minScore = Math.max(0, Number(criteria.minScore) || 0);
+    try {
+      localStorage.setItem(CRITERIA_KEY, JSON.stringify(criteria));
+    } catch (error) {
+      console.warn('Không lưu được bộ tiêu chí case:', error);
+    }
+    return criteria;
+  }
+
+  var criteria = readCriteria();
+
   window.F88Priority = {
     evaluate: evaluate,
-    config: { classificationWeights: CLASSIFICATION_WEIGHTS, dataAdjustmentCap: DATA_ADJUSTMENT_CAP, vehicleScores: VEHICLE_SCORES },
+    caseScore: caseScore,
+    wardOf: wardOf,
+    sameWard: sameWard,
+    criteria: criteria,
+    setCriteria: setCriteria,
+    defaultCriteria: DEFAULT_CRITERIA,
+    caseTiers: CASE_TIERS,
+    config: { classificationWeights: CLASSIFICATION_WEIGHTS, dataAdjustmentCap: DATA_ADJUSTMENT_CAP, vehicleScores: VEHICLE_SCORES, caseBuckets: CASE_BUCKETS },
     normalizeVehicle: normalizeVehicle,
     parseDate: parseDate
   };

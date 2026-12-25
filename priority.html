@@ -105,6 +105,7 @@
         <a href="index.html" class="btn btn-outline-primary btn-sm fw-bold">📋 Danh sách</a>
         <a href="map.html" class="btn btn-outline-danger btn-sm fw-bold">🗺️ Bản đồ</a>
         <a href="mission.html" class="btn btn-outline-success btn-sm fw-bold">🧭 Nhiệm vụ ngày</a>
+        <a href="danhba/danhba.html" class="btn btn-outline-warning btn-sm fw-bold">📇 Danh bạ</a>
         <button id="priorityReloadBtn" type="button" class="btn btn-success btn-sm fw-bold" onclick="reloadPriorityData()">⟳ Reload</button>
         <button type="button" class="btn btn-outline-secondary btn-sm fw-bold" onclick="window.F88Auth.logout()">🔒 Đăng xuất</button>
       </div>
@@ -234,6 +235,7 @@
       <div class="fw-bold text-dark">📋 Danh sách ưu tiên (<span id="priorityCustomerCount">0</span>)</div>
       <div class="d-flex align-items-center gap-1 flex-wrap">
         <button id="priorityCaseModeBtn" type="button" class="btn btn-sm btn-outline-secondary" onclick="togglePriorityCaseMode()">💼 Theo tình trạng case</button>
+        <button id="priorityCaseDueBtn" type="button" class="btn btn-sm btn-outline-secondary d-none" onclick="togglePriorityCaseIgnoreDue()">🗓 Bỏ ngày tới hạn</button>
         <select id="priorityCaseMinScore" class="form-select form-select-sm d-none" style="max-width: 190px;" onchange="changePriorityCaseMinScore(this.value)">
           <option value="0">💼 Hiện tất cả điểm case</option>
           <option value="20">Chỉ điểm case ≥ 20</option>

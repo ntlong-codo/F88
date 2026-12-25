@@ -488,6 +488,7 @@
               <li><a class="dropdown-item" href="ap.html">🏡 Ấp</a></li>
               <li><a class="dropdown-item" href="priority.html">⭐ Ưu tiên</a></li>
               <li><a class="dropdown-item" href="mission.html">🧭 Nhiệm vụ ngày</a></li>
+            <li><a class="dropdown-item" href="danhba/danhba.html">📇 Danh bạ cuộc gọi</a></li>
               <li><a class="dropdown-item" href="payment.html">💰 Khách nguồn</a></li>
               <li><a class="dropdown-item" href="sync.html">🔄 Đồng bộ</a></li>
               <li><button class="dropdown-item" type="button" onclick="window.F88Offline && window.F88Offline.flush()">⏳ Đồng bộ lưu tạm</button></li>
@@ -524,7 +525,20 @@
             <option value="nearest20" selected>📍 Ưu tiên: 20 khách gần nhất</option>
             <option value="all">⭐ Tất cả khách ưu tiên</option>
             <option value="ranked">🏆 Theo độ ưu tiên (có số thứ tự)</option>
+            <option value="case">💼 Theo tình trạng case</option>
           </select>
+          <select id="mapCaseMinScore" class="form-select form-select-sm map-priority-mode-select d-none" onchange="changeMapCaseMinScore(this.value)" title="Chỉ hiện khách có điểm case từ mức này">
+            <option value="0">💼 Hiện tất cả điểm case</option>
+            <option value="20">Chỉ điểm case ≥ 20</option>
+            <option value="35">Chỉ 🟡 Có khả năng (≥ 35)</option>
+            <option value="55">Chỉ 🟢 Rất có khả năng (≥ 55)</option>
+          </select>
+          <button id="mapCaseDueBtn" class="btn btn-outline-secondary btn-sm fw-bold d-none" type="button" onclick="toggleMapCaseIgnoreDue()" title="Không phân biệt ngày tới hạn">
+            🗓<span class="d-none d-sm-inline"> Bỏ ngày tới hạn</span>
+          </button>
+          <button id="mapCaseWardBtn" class="btn btn-outline-secondary btn-sm fw-bold d-none" type="button" onclick="toggleMapCaseSameWard()" title="Chỉ giữ khách cùng một ấp">
+            🏘<span class="d-none d-sm-inline"> Cùng ấp</span>
+          </button>
         </div>
         <div class="map-toolbar-group">
           <span class="map-toolbar-label">🧰 Công cụ</span>
@@ -550,6 +564,7 @@
           <span class="text-muted">|</span>
           <span>📌 GPS: <span id="statGpsPoints" class="text-success">0</span></span>
         </div>
+        <div id="mapCriteriaNote" class="small text-secondary mt-1"></div>
       </div>
     </div>
 

@@ -16,7 +16,8 @@
     expandedRowIndex: null,
     pendingPriorityResort: false,
     caseMode: false,
-    caseMinScore: 0
+    caseMinScore: 0,
+    caseIgnoreDue: false
   };
 
   var sourceState = {
@@ -701,93 +702,32 @@
   }
 
   // ── Điểm "tình trạng case" ─────────────────────────────────────────────
-  // Chỉ chấm trên dữ liệu có sẵn của tab kỳ (Note_case, Bucket, số kỳ đã đóng,
-  // tỷ lệ hoàn trả, ngày quá hạn, tiền đã thu, ngày thanh toán gần nhất, dư nợ, địa chỉ).
-  // KHÔNG dùng phân loại dropdown (KHN/tìm nhà/độ khó/xe/lý do khó), KHÔNG tính lượt check,
-  // hẹn hôm nay hay kế hoạch ngày — để lọc khách có khả năng đóng tiền theo hồ sơ.
-  var CASE_BUCKETS = { B1: 18, B2: 14, B3: 6, B4: -8, B5: -16 };
+  // Bộ chấm nằm trong api.js (window.F88Priority.caseScore) để trang ưu tiên, map và
+  // nhiệm vụ xếp khách theo cùng một hồ sơ kỳ. Ở đây chỉ còn lớp áp tiêu chí của trang.
+  function sharedPriority() {
+    return (window.F88Priority && typeof window.F88Priority.caseScore === 'function') ? window.F88Priority : null;
+  }
 
   function evaluateCaseScore(customer) {
-    var profile = getProfileInfo(customer);
-    var insight = getCustomerPaymentInsight(customer);
-    var parts = [];
-    var score = 0;
+    var shared = sharedPriority();
+    if (!shared) return null;
+    return shared.caseScore(customer, { ignoreDue: !!priorityState.caseIgnoreDue });
+  }
 
-    function add(label, value) {
-      score += value;
-      parts.push({ label: label, value: value });
-    }
+  function syncCaseCriteria() {
+    var shared = window.F88Priority;
+    if (!shared || typeof shared.setCriteria !== 'function') return;
+    shared.setCriteria({
+      ignoreDue: !!priorityState.caseIgnoreDue,
+      minScore: Number(priorityState.caseMinScore) || 0
+    });
+  }
 
-    var note = profile.noteCase;
-    if (note === 'Paid/ptp tháng trước') add('💳 Paid/PTP tháng trước', 22);
-    else if (note === 'B3 New') add('🆕 B3 New', 6);
-    else if (note === 'Thuyên chuyển') add('🔁 Thuyên chuyển', 4);
-
-    var bucketKey = String(profile.bucket || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    if (CASE_BUCKETS.hasOwnProperty(bucketKey)) add('📦 ' + bucketKey, CASE_BUCKETS[bucketKey]);
-
-    var periods = insight.paidPeriods;
-    if (periods !== null && periods !== undefined) {
-      add('🧾 Đóng ' + periods + ' kỳ', periods >= 12 ? 16 : (periods >= 8 ? 12 : (periods >= 5 ? 8 : (periods >= 3 ? 3 : -12))));
-    }
-
-    if (insight.recoveryRatio !== null && insight.recoveryRatio !== undefined) {
-      var r = insight.recoveryRatio;
-      add('♻️ Hoàn trả ' + Math.round(r * 100) + '%', r >= 0.6 ? 14 : (r >= 0.4 ? 10 : (r >= 0.2 ? 5 : (r >= 0.1 ? 0 : -6))));
-    }
-
-    var dueRawText = String(getField(customer, ['Ngay_qua_han', 'Ngay_qua_han_Adjust', 'So_ngay_qua_han']) || '').trim();
-    var dueDigits = dueRawText.replace(/[^\d.-]/g, '');
-    var dueNum = Number(dueDigits);
-    var overdueDays = getCustomerOverdueDays(customer);
-    if (dueDigits !== '' && Number.isFinite(dueNum)) {
-      add('⏳ Quá hạn ' + overdueDays + ' ngày',
-        overdueDays <= 30 ? 12 : (overdueDays <= 90 ? 8 : (overdueDays <= 180 ? 3 : (overdueDays <= 365 ? -2 : (overdueDays <= 1200 ? -8 : -14)))));
-    }
-
-    var paidMonth = parseMoney(getField(customer, ['So_tien_thanh_toan', 'So_tien_thanh_toan_ky_nay']));
-    if (paidMonth > 0) add('💵 Đã thu ' + formatMoney(paidMonth) + ' kỳ này', paidMonth >= 1000000 ? 14 : 10);
-
-    if (profile.lastPaymentDate) {
-      var daysSince = Math.round((dateOnly(new Date()) - dateOnly(profile.lastPaymentDate)) / 86400000);
-      if (daysSince >= 0) add('🗓 Trả gần nhất ' + daysSince + ' ngày trước', daysSince <= 30 ? 10 : (daysSince <= 90 ? 6 : (daysSince <= 180 ? 2 : -4)));
-    }
-
-    if (insight.hasDebtData && insight.debt > 0) {
-      var mv = insight.debt >= 20000000 ? 6 : (insight.debt >= 10000000 ? 4 : (insight.debt >= 5000000 ? 2 : (insight.debt < 1000000 ? -2 : 0)));
-      if (mv !== 0) add('💰 Dư nợ ' + formatMoney(insight.debt), mv);
-    }
-
-    var loc = getLocationPriority(customer);
-    if (loc.sameProvince) add('🏘 Cùng tỉnh với shop', 4);
-    if (loc.sameTamTru) add('📌 Tạm trú = thường trú', 3);
-
-    var hasCaseData = parts.length > 0;
-    var tierKey = !hasCaseData ? 'unknown' : (score >= 55 ? 'very' : (score >= 35 ? 'good' : (score >= 15 ? 'watch' : 'poor')));
-    var tierInfo = {
-      very: { label: '🟢 Rất có khả năng đóng', cls: 'bg-success text-white border-success', css: 'tier-hot' },
-      good: { label: '🟡 Có khả năng đóng', cls: 'bg-warning-subtle text-warning-emphasis border-warning-subtle', css: 'tier-warm' },
-      watch: { label: '🟠 Cần nuôi – chưa rõ', cls: 'bg-info-subtle text-info-emphasis border-info-subtle', css: 'tier-normal' },
-      poor: { label: '🔴 Hồ sơ khó đóng', cls: 'bg-secondary-subtle text-secondary-emphasis border-secondary-subtle', css: 'tier-cold' },
-      unknown: { label: '⚪ Chưa có dữ liệu hồ sơ', cls: 'bg-light text-dark border-secondary-subtle', css: 'tier-cold' }
-    }[tierKey];
-
-    return {
-      score: score,
-      tierKey: tierKey,
-      tierLabel: tierInfo.label,
-      tierCls: tierInfo.cls,
-      tierCss: tierInfo.css,
-      parts: parts,
-      hasData: hasCaseData,
-      debt: insight.debt,
-      periods: periods,
-      recoveryRatio: insight.recoveryRatio,
-      overdueDays: overdueDays,
-      bucket: bucketKey,
-      noteCase: note,
-      paidMonth: paidMonth
-    };
+  function restoreCaseCriteria() {
+    var shared = window.F88Priority && window.F88Priority.criteria;
+    if (!shared) return;
+    priorityState.caseIgnoreDue = !!shared.ignoreDue;
+    priorityState.caseMinScore = Number(shared.minScore) || 0;
   }
 
   function readCache(month) {
@@ -1178,9 +1118,9 @@
   }
 
   function updatePriorityCaseControls() {
+    var on = !!priorityState.caseMode;
     var btn = document.getElementById('priorityCaseModeBtn');
     if (btn) {
-      var on = !!priorityState.caseMode;
       btn.classList.toggle('btn-warning', on);
       btn.classList.toggle('text-dark', on);
       btn.classList.toggle('fw-bold', on);
@@ -1190,24 +1130,46 @@
         ? 'Bấm để quay lại danh sách ưu tiên thường (có tính phân loại và lượt check)'
         : 'Xếp khách theo hồ sơ kỳ: bỏ phân loại dropdown, lượt check, hẹn/kế hoạch';
     }
+    var dueBtn = document.getElementById('priorityCaseDueBtn');
+    if (dueBtn) {
+      var dueOn = !!priorityState.caseIgnoreDue;
+      dueBtn.classList.toggle('d-none', !on);
+      dueBtn.classList.toggle('btn-danger', dueOn);
+      dueBtn.classList.toggle('text-white', dueOn);
+      dueBtn.classList.toggle('fw-bold', dueOn);
+      dueBtn.classList.toggle('btn-outline-secondary', !dueOn);
+      dueBtn.textContent = dueOn ? '🗓 Bỏ ngày tới hạn ✓' : '🗓 Bỏ ngày tới hạn';
+      dueBtn.title = dueOn
+        ? 'Đang xếp case mà không cần biết nợ tới hạn hay chưa — hạng tử ⏳ quá hạn bị loại khỏi điểm'
+        : 'Không phân biệt ngày tới hạn: bỏ hạng tử ⏳ quá hạn khỏi điểm case';
+    }
     var sel = document.getElementById('priorityCaseMinScore');
     if (sel) {
-      sel.classList.toggle('d-none', !priorityState.caseMode);
+      sel.classList.toggle('d-none', !on);
       sel.value = String(priorityState.caseMinScore || 0);
     }
     var note = document.getElementById('priorityCaseNote');
-    if (note && !priorityState.caseMode) note.innerHTML = '';
+    if (note && !on) note.innerHTML = '';
   }
 
   function togglePriorityCaseMode() {
     priorityState.caseMode = !priorityState.caseMode;
     priorityState.expandedRowIndex = null;
+    syncCaseCriteria();
+    updatePriorityCaseControls();
+    renderPriorityList();
+  }
+
+  function togglePriorityCaseIgnoreDue() {
+    priorityState.caseIgnoreDue = !priorityState.caseIgnoreDue;
+    syncCaseCriteria();
     updatePriorityCaseControls();
     renderPriorityList();
   }
 
   function changePriorityCaseMinScore(value) {
     priorityState.caseMinScore = Number(value) || 0;
+    syncCaseCriteria();
     renderPriorityList();
   }
 
@@ -1276,7 +1238,9 @@
     }
     var caseNoteEl = document.getElementById('priorityCaseNote');
     if (caseNoteEl) {
-      if (caseMode) {
+      if (caseMode && !sharedPriority()) {
+        caseNoteEl.innerHTML = '⚠️ Không tìm thấy bộ chấm case trong <code>api.js</code> — bấm <b>Ctrl+F5</b> để nạp bản mới.';
+      } else if (caseMode) {
         var very = 0, good = 0;
         sortedActive.forEach(function (item) {
           if (!item.case) return;
@@ -1284,6 +1248,7 @@
           else if (item.case.tierKey === 'good') good++;
         });
         caseNoteEl.innerHTML = 'Đang xếp theo <b>tình trạng case</b> (chỉ dữ liệu tab kỳ – không tính phân loại dropdown, lượt check, hẹn/kế hoạch).'
+          + (priorityState.caseIgnoreDue ? ' <b>🗓 Không phân biệt ngày tới hạn</b> (điểm không cộng/trừ theo ⏳ quá hạn).' : '')
           + (caseMin > 0 ? ' Đang lọc <b>điểm case ≥ ' + caseMin + '</b> → ' + displayList.length + '/' + sortedActive.length + ' khách.' : ' Hiện đủ ' + sortedActive.length + ' khách.')
           + ' 🟢 Rất có khả năng: <b>' + very + '</b> • 🟡 Có khả năng: <b>' + good + '</b>';
       } else {
@@ -1794,6 +1759,7 @@
   }
 
   function initPriorityPage() {
+    restoreCaseCriteria();
     loadMonths().then(function (months) {
       var month = pickDefaultMonth(months);
       if (!month) {
@@ -1844,6 +1810,7 @@
   window.savePriorityKpiSettings = savePriorityKpiSettings;
   window.resetPriorityKpiSettings = resetPriorityKpiSettings;
   window.togglePriorityCaseMode = togglePriorityCaseMode;
+  window.togglePriorityCaseIgnoreDue = togglePriorityCaseIgnoreDue;
   window.changePriorityCaseMinScore = changePriorityCaseMinScore;
 
   if (window.F88Auth && typeof window.F88Auth.whenReady === 'function') {
