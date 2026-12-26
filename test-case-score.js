@@ -148,7 +148,8 @@ function flat(o) {
   if (!o) return null;
   const out = {};
   keys.forEach((k) => { out[k] = typeof o[k] === "number" && !Number.isFinite(o[k]) ? "nonfinite" : o[k]; });
-  out.parts = (o.parts || []).map((p) => p.label + "=" + p.value);
+  // "🗓 Trả gần nhất N ngày trước" đổi chữ N theo ngày chạy; chỉ giữ nguyên thang điểm để so.
+  out.parts = (o.parts || []).map((p) => (p.label + "=" + p.value).replace(/(🗓 Trả gần nhất )\d+( ngày trước)/, "$1N$2"));
   return out;
 }
 

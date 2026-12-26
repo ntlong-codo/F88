@@ -150,6 +150,7 @@
             <li><a class="dropdown-item active" href="ap.html" aria-current="page">🏡 Ấp</a></li>
             <li><a class="dropdown-item" href="priority.html">⭐ Ưu tiên</a></li>
             <li><a class="dropdown-item" href="mission.html">🧭 Nhiệm vụ ngày</a></li>
+            <li><a class="dropdown-item" href="danhba/danhba.html">📇 Danh bạ cuộc gọi</a></li>
             <li><a class="dropdown-item" href="payment.html">💰 Khách nguồn</a></li>
             <li><a class="dropdown-item" href="sync.html">🔄 Đồng bộ</a></li>
             <li><hr class="dropdown-divider" /></li>
@@ -183,7 +184,7 @@
         </div>
         <div class="col-12 col-md-5">
           <label class="form-label fw-bold small mb-1">Tìm kiếm:</label>
-          <input id="searchApKeyword" type="text" class="form-control" placeholder="Tên ấp, xã, huyện..." />
+          <input id="searchApKeyword" type="text" class="form-control" placeholder="Gõ tên ấp, xã, tên cũ (không cần dấu: ap 4)" />
         </div>
         <div class="col-12 col-md-3">
           <label class="form-label fw-bold small mb-1">Lọc danh sách:</label>
@@ -492,10 +493,49 @@
       return !!parseApGpsCoordinates(normalized);
     }
 
+    const AP_DAC_DIEM_PRESETS = ['dễ kiếm nhà', 'ấp kinh doanh', 'ấp rộng', 'buôn xong bỏ đi', 'khó tìm người', 'vắng ban ngày', 'có người quen'];
+
+    function appendApDacDiemTag(tag) {
+      const box = document.querySelector('#editApForm [data-ap-field="dac_diem"]');
+      if (!box) return;
+      const list = String(box.value || '').split(',').map((text) => text.trim()).filter(Boolean);
+      if (!list.some((text) => text.toLowerCase() === String(tag).toLowerCase())) list.push(tag);
+      box.value = list.join(', ');
+      box.focus();
+    }
+
+    function appendApCadreLine(role) {
+      const box = document.querySelector('#editApForm [data-ap-field="can_bo"]');
+      if (!box) return;
+      const lines = String(box.value || '').split(/\r?\n/).map((text) => text.trim()).filter(Boolean);
+      if (!lines.some((text) => String(text.split('|')[0] || '').trim().toLowerCase() === String(role).toLowerCase())) {
+        lines.push(role + ' | Tên | SĐT | GPS nhà | Có hợp tác');
+      }
+      box.value = lines.join('\n');
+      box.focus();
+    }
+
+    // Hồ sơ ấp (ấp cũ, đặc điểm, cán bộ) — dữ liệu đọc từ cột mới của sheet ap_new/ap_old.
+    function apProfileCardHtml(item) {
+      const lib = window.F88Ap;
+      const parts = [];
+      if (item.ten_cu) parts.push(`<div class="small fw-bold text-warning mb-1">🔁 Trước sáp nhập: ${escapeHtml(item.ten_cu)}</div>`);
+      if (item.dac_diem) parts.push(`<div class="mb-1">${lib ? lib.dacDiemHtml(item.dac_diem) : escapeHtml(item.dac_diem)}</div>`);
+      const cadreCount = lib ? lib.cadres(item.can_bo).length : 0;
+      if (cadreCount) {
+        parts.push(`<details class="mb-1"><summary class="small fw-bold text-primary" style="cursor:pointer;">👤 Cán bộ ấp · ${cadreCount}</summary><div class="small">${lib.cadresHtml(item)}</div></details>`);
+      }
+      if (item.ghi_chu) {
+        parts.push(`<details class="mb-1"><summary class="small fw-bold text-secondary" style="cursor:pointer;">📝 Ghi chú ấp</summary><div class="small">${escapeHtml(item.ghi_chu)}</div></details>`);
+      }
+      return parts.join('');
+    }
+
     function getVisibleApEntries(options = {}) {
       const { applyNoGpsFilter = false } = options;
       const selectTab = document.getElementById('selectTab');
-      const keyword = (document.getElementById('searchApKeyword').value || '').toLowerCase();
+      const keyword = (document.getElementById('searchApKeyword').value || '').trim();
+      const matchPlace = window.F88Priority && typeof window.F88Priority.matchPlace === 'function' ? window.F88Priority.matchPlace : null;
       const onlyNoGps = document.getElementById('filterNoGps').checked && applyNoGpsFilter;
       const tabValue = selectTab ? selectTab.value : 'all';
       const sources = tabValue === 'all' ? ['ap_new', 'ap_old'] : [tabValue];
@@ -504,8 +544,9 @@
       sources.forEach((tabName) => {
         (allApData[tabName] || []).forEach((item) => {
           const hasGps = hasApGpsValue(item.gps);
-          const searchText = `${item.ap || ''} ${item.xaphuong || ''} ${item.quanhuyen || ''} ${item.tinhtp || ''}`.toLowerCase();
-          const matchesKeyword = !keyword || searchText.includes(keyword);
+          const matchesKeyword = !keyword || (matchPlace
+            ? matchPlace(keyword, item.ap, [item.xaphuong, item.quanhuyen, item.tinhtp, item.ten_cu])
+            : `${item.ap || ''} ${item.xaphuong || ''} ${item.quanhuyen || ''} ${item.tinhtp || ''} ${item.ten_cu || ''}`.toLowerCase().includes(keyword.toLowerCase()));
           const matchesGps = !onlyNoGps || !hasGps;
           if (matchesKeyword && matchesGps) {
             entries.push({ ...item, tabName });
@@ -538,6 +579,7 @@
           <div class="ap-popup-meta">
             <div class="mb-1"><strong>Địa chỉ:</strong> ${escapeHtml(itemAddress)}</div>
             <div><strong>GPS:</strong> ${escapeHtml(gps)}</div>
+            <div class="mt-1">${apProfileCardHtml(item)}</div>
           </div>
           <div class="ap-popup-actions">
             <a class="ap-popup-action route" href="${googleUrl}" target="_blank" rel="noopener noreferrer" title="Đường đi"><span class="action-emoji">🚗</span><span class="action-text">Đi đến</span></a>
@@ -940,6 +982,7 @@
             <div class="small font-monospace text-dark bg-light p-1 rounded border">
               <b>GPS:</b> ${escapeHtml(normalizeApGpsString(item.gps || '') || '<i>Chưa cập nhật</i>')}
             </div>
+            <div class="mt-1">${apProfileCardHtml(item)}</div>
           </div>
         `;
       }).join('');
@@ -949,7 +992,14 @@
       const item = (allApData[tabName] || []).find((entry) => Number(entry.rowIndex) === Number(rowIndex));
       if (!item) return;
 
-      const fields = tabName === 'ap_new'
+      const profileFields = [
+        { key: 'ten_cu', label: 'Ấp trước sáp nhập (tên cũ)', ph: 'VD: Ấp 4' },
+        { key: 'dac_diem', label: 'Đặc điểm ấp', type: 'area', ph: 'ấp kinh doanh, ấp rộng, buôn xong bỏ đi, khó tìm người, dễ kiếm nhà' },
+        { key: 'can_bo', label: 'Cán bộ ấp', type: 'area', rows: 4, ph: 'Trưởng ấp | Nguyễn Văn B | 0912345678 | 10.031234, 105.771234 | Có hợp tác' },
+        { key: 'ghi_chu', label: 'Ghi chú ấp', type: 'area', rows: 2, ph: 'nhà trưởng ấp ở đầu đường, gửi xe ngoài chợ…' }
+      ];
+
+      const fields = (tabName === 'ap_new'
         ? [
             { key: 'ap', label: 'Tên ấp' },
             { key: 'xaphuong', label: 'Xã' },
@@ -960,14 +1010,14 @@
             { key: 'xaphuong', label: 'Xã' },
             { key: 'quanhuyen', label: 'Huyện' },
             { key: 'tinhtp', label: 'Tỉnh' }
-          ];
+          ]).concat(profileFields);
 
       const modal = document.getElementById('editApModal');
       if (!modal) {
         const wrapper = document.createElement('div');
         wrapper.innerHTML = `
           <div class="modal fade" id="editApModal" tabindex="-1" aria-hidden="true">
-            <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
               <div class="modal-content">
                 <div class="modal-header bg-warning text-dark">
                   <h5 class="modal-title fw-bold">✏️ Sửa thông tin ấp</h5>
@@ -988,12 +1038,26 @@
       }
 
       const form = document.getElementById('editApForm');
-      form.innerHTML = fields.map((field) => `
-        <div class="mb-3">
-          <label class="form-label fw-bold small">${field.label}</label>
-          <input type="text" class="form-control" data-ap-field="${field.key}" value="${escapeHtml(item[field.key] || '')}" />
-        </div>
-      `).join('');
+      form.innerHTML = fields.map((field) => {
+        const value = escapeHtml(item[field.key] || '');
+        const input = field.type === 'area'
+          ? `<textarea class="form-control" rows="${field.rows || 3}" data-ap-field="${field.key}" placeholder="${escapeHtml(field.ph || '')}">${value}</textarea>`
+          : `<input type="text" class="form-control" data-ap-field="${field.key}" value="${value}" placeholder="${escapeHtml(field.ph || '')}" />`;
+        const chips = field.key === 'dac_diem'
+          ? `<div class="mb-1 d-flex flex-wrap gap-1">${AP_DAC_DIEM_PRESETS.map((tag) => `<button type="button" class="btn btn-sm btn-outline-secondary py-0" onclick="appendApDacDiemTag('${tag}')">${tag}</button>`).join('')}</div>`
+          : (field.key === 'can_bo'
+            ? `<div class="mb-1 d-flex flex-wrap gap-1">${['Trưởng ấp', 'Phó ấp', 'Công an ấp', 'Tổ trưởng'].map((role) => `<button type="button" class="btn btn-sm btn-outline-primary py-0" onclick="appendApCadreLine('${role}')">+ ${role}</button>`).join('')}</div>`
+            : '');
+        const hint = field.key === 'can_bo'
+          ? '<div class="form-text small">Mỗi dòng một cán bộ: <b>Chức vụ | Tên | SĐT | GPS nhà | Có hợp tác</b>. Viết "Không hợp tác" là hiện ❌.</div>'
+          : '';
+        return `
+          <div class="mb-3">
+            <label class="form-label fw-bold small mb-1">${field.label}</label>
+            ${chips}${input}${hint}
+          </div>
+        `;
+      }).join('');
       currentEditingRow = rowIndex;
       currentEditingTab = tabName;
       const editModal = new bootstrap.Modal(document.getElementById('editApModal'));

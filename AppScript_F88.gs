@@ -37,6 +37,7 @@ var STANDARD_HEADERS = [
 
 var RESERVED_SHEETS = ['data', 'ap_new', 'ap_old', 'check_history'];
 var DATA_HISTORY_HEADERS = ['First_Seen_Month', 'Last_Seen_Month', 'Source_Month', 'Updated_At'];
+var CHECK_HISTORY_HEADERS = ['Check_Date', 'Checked_At', 'Month_Tab', 'Row_Index', 'so_hd', 'CIF_CODE', 'Ten_khach_hang', 'Check_Type'];
 
 // Trường chỉ tồn tại theo kỳ (tab mmyyyy), không ghi/không đọc từ tab data.
 var PERIOD_ONLY_HEADERS = [
@@ -135,6 +136,33 @@ var AP_REQUIRED_HEADERS = {
   ap_old: ['ap', 'xaphuong', 'quanhuyen', 'tinhtp', 'GPS']
 };
 
+// Cột hồ sơ ấp: thêm sau các cột bắt buộc, đọc theo tên nên không phá bố cục vị trí.
+var AP_PROFILE_HEADERS = ['ten_cu', 'dac_diem', 'can_bo', 'ghi_chu'];
+
+function apProfileValues(row) {
+  var out = {};
+  AP_PROFILE_HEADERS.forEach(function (name) {
+    out[name] = '';
+  });
+  if (!row) return out;
+  var keys = Object.keys(row);
+  AP_PROFILE_HEADERS.forEach(function (name) {
+    var direct = row[name];
+    if (direct !== undefined && direct !== null && String(direct).trim()) {
+      out[name] = String(direct).trim();
+      return;
+    }
+    var target = normalizeText(name).toLowerCase();
+    for (var i = 0; i < keys.length; i++) {
+      if (normalizeText(keys[i]).toLowerCase() !== target) continue;
+      var value = row[keys[i]];
+      if (value !== undefined && value !== null) out[name] = String(value).trim();
+      break;
+    }
+  });
+  return out;
+}
+
 function isPeriodOnlyHeader(name) {
   return PERIOD_ONLY_HEADERS.indexOf(normalizeText(name)) !== -1;
 }
@@ -168,6 +196,60 @@ function ensureSheet(ss, sheetName) {
     sheet = ss.insertSheet(sheetName);
   }
   return sheet;
+}
+
+function ensureCheckHistorySheet(ss) {
+  var sheet = ss.getSheetByName('check_history');
+  if (!sheet) sheet = ss.insertSheet('check_history');
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, CHECK_HISTORY_HEADERS.length).setValues([CHECK_HISTORY_HEADERS]);
+    sheet.getRange(1, 1, 1, CHECK_HISTORY_HEADERS.length).setFontWeight('bold');
+    return sheet;
+  }
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(normalizeText);
+  var lowerHeaders = headers.map(function (h) { return h.toLowerCase(); });
+  var changed = false;
+  CHECK_HISTORY_HEADERS.forEach(function (header) {
+    if (lowerHeaders.indexOf(header.toLowerCase()) === -1) {
+      headers.push(header);
+      lowerHeaders.push(header.toLowerCase());
+      sheet.getRange(1, headers.length).setValue(header);
+      changed = true;
+    }
+  });
+  if (changed) sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  return sheet;
+}
+
+function appendCheckHistory(ss, entry) {
+  try {
+    var sheet = ensureCheckHistorySheet(ss);
+    var headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(normalizeText);
+    var lowerEntry = {};
+    Object.keys(entry || {}).forEach(function (key) {
+      lowerEntry[String(key).toLowerCase()] = entry[key];
+    });
+    var row = headers.map(function (h) {
+      var key = String(h).toLowerCase();
+      return lowerEntry[key] !== undefined ? lowerEntry[key] : '';
+    });
+    sheet.appendRow(row);
+  } catch (err) {
+    console.error('appendCheckHistory failed: ' + (err && err.message ? err.message : err));
+  }
+}
+
+function formatCheckHistoryDate(value) {
+  if (value instanceof Date && !isNaN(value.getTime())) {
+    return Utilities.formatDate(value, Session.getScriptTimeZone(), 'yyyy-MM-dd');
+  }
+  var s = String(value == null ? '' : value).trim();
+  var m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+  if (m) return m[3] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[1]).slice(-2);
+  m = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})/);
+  if (m) return m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+  return s;
 }
 
 function normalizeMonthName(raw) {
@@ -496,6 +578,9 @@ function auditSheetColumns(sheet, role) {
       } else if (index < AP_REQUIRED_HEADERS[role].length) {
         entry.status = 'keep';
         entry.reason = 'Cột AP bắt buộc (đọc theo vị trí).';
+      } else if (AP_PROFILE_HEADERS.indexOf(header) !== -1) {
+        entry.status = 'keep';
+        entry.reason = 'Cột hồ sơ ấp — app đọc, không xoá bằng công cụ.';
       } else if (filled[index] > 0) {
         entry.status = 'review';
         entry.reason = 'Ngoài bố cục AP chuẩn, đang có dữ liệu — lưu ý đồng bộ AP sẽ ghi đè tab.';
@@ -592,7 +677,9 @@ function ensureRequiredColumns(ss, body) {
         : [];
       if (!existing.length || !existing.some(function (h) { return !!h; })) {
         sheet.getRange(1, 1, 1, required.length).setValues([required]);
-        detail.added = required.slice();
+        sheet.getRange(1, required.length + 1, 1, AP_PROFILE_HEADERS.length).setValues([AP_PROFILE_HEADERS.slice()]);
+        sheet.getRange(1, required.length + 1, 1, AP_PROFILE_HEADERS.length).setFontWeight('bold');
+        detail.added = required.concat(AP_PROFILE_HEADERS);
       } else {
         var layoutOk = true;
         for (var i = 0; i < required.length; i++) {
@@ -604,6 +691,14 @@ function ensureRequiredColumns(ss, body) {
         if (!layoutOk) {
           detail.skipped = required.filter(function (h) { return existing.indexOf(h) === -1; });
           detail.warning = 'Bố cục AP sai chuẩn; không tự thêm để tránh lệch vị trí.';
+        } else {
+          AP_PROFILE_HEADERS.forEach(function (header) {
+            if (existing.indexOf(header) !== -1) return;
+            sheet.getRange(1, existing.length + 1).setValue(header);
+            sheet.getRange(1, existing.length + 1).setFontWeight('bold');
+            existing.push(header);
+            detail.added.push(header);
+          });
         }
       }
       details.push(detail);
@@ -1395,17 +1490,20 @@ function doGet(e) {
       var oldRows = getSheetRowsAsObjects(apOld).rows;
 
       var mappedNew = newRows.map(function (row, index) {
-        return {
+        var out = {
           rowIndex: index + 2,
           ap: row.ap || row.AP || row['ap'] || '',
           xaphuong: row.xaphuong || row['xaphuong'] || row.xa_phuong || row['xa_phuong'] || '',
           tinhtp: row.tinhtp || row['tinhtp'] || row.tinh_tp || row['tinh_tp'] || '',
           gps: row.GPS || row.gps || row['GPS'] || row['gps'] || ''
         };
+        var profileNew = apProfileValues(row);
+        AP_PROFILE_HEADERS.forEach(function (name) { out[name] = profileNew[name]; });
+        return out;
       });
 
       var mappedOld = oldRows.map(function (row, index) {
-        return {
+        var out = {
           rowIndex: index + 2,
           ap: row.ap || row.AP || row['ap'] || '',
           xaphuong: row.xaphuong || row['xaphuong'] || row.xa_phuong || row['xa_phuong'] || '',
@@ -1413,12 +1511,70 @@ function doGet(e) {
           tinhtp: row.tinhtp || row['tinhtp'] || row.tinh_tp || row['tinh_tp'] || '',
           gps: row.GPS || row.gps || row['GPS'] || row['gps'] || ''
         };
+        var profileOld = apProfileValues(row);
+        AP_PROFILE_HEADERS.forEach(function (name) { out[name] = profileOld[name]; });
+        return out;
       });
 
       return responseJson({
         success: true,
         ap_new: mappedNew,
         ap_old: mappedOld
+      });
+    }
+
+    if (action === 'getCheckHistory') {
+      var historyMonth = normalizeMonthName(e && e.parameter ? e.parameter.month : '');
+      var datesRaw = e && e.parameter ? (e.parameter.dates || '') : '';
+      var dates = datesRaw ? String(datesRaw).split(',').map(function (d) { return String(d || '').trim(); }).filter(Boolean) : [];
+      var historySheet = ss.getSheetByName('check_history');
+      if (!historySheet || historySheet.getLastRow() < 2) {
+        return responseJson({ success: true, records: [] });
+      }
+      var historyValues = historySheet.getDataRange().getValues();
+      var hHeaders = historyValues[0].map(normalizeText);
+      var hIdx = {};
+      hHeaders.forEach(function (h, i) {
+        var key = String(h).toLowerCase();
+        if (hIdx[key] === undefined) hIdx[key] = i;
+      });
+      var records = [];
+      for (var hr = 1; hr < historyValues.length; hr++) {
+        var hRow = historyValues[hr];
+        if (!hRow || !hRow.length) continue;
+        var hDate = hIdx.check_date !== undefined ? formatCheckHistoryDate(hRow[hIdx.check_date]) : '';
+        if (dates.length && dates.indexOf(hDate) === -1) continue;
+        var hMonth = hIdx.month_tab !== undefined ? normalizeMonthName(hRow[hIdx.month_tab]) : '';
+        if (historyMonth && hMonth && hMonth !== historyMonth) continue;
+        if (!hDate) continue;
+        records.push({
+          date: hDate,
+          checkedAt: hIdx.checked_at !== undefined ? hRow[hIdx.checked_at] : '',
+          monthTab: hMonth,
+          rowIndex: hIdx.row_index !== undefined ? Number(hRow[hIdx.row_index]) : 0,
+          soHd: hIdx.so_hd !== undefined ? hRow[hIdx.so_hd] : '',
+          cif: hIdx.cif_code !== undefined ? hRow[hIdx.cif_code] : '',
+          name: hIdx.ten_khach_hang !== undefined ? hRow[hIdx.ten_khach_hang] : '',
+          type: hIdx.check_type !== undefined ? hRow[hIdx.check_type] : ''
+        });
+      }
+      return responseJson({ success: true, records: records });
+    }
+
+    if (action === 'getDanhBa') {
+      return responseJson({ success: true, contacts: getDanhBaRows(ss) });
+    }
+
+    if (action === 'getContacts') {
+      return responseJson(buildContactBook(ss));
+    }
+
+    if (action === 'getPhoneCols') {
+      return responseJson({
+        success: true,
+        config: getPhoneColumnConfig(),
+        defaults: PHONE_COL_DEFAULTS,
+        headers: getDataTabHeaders(ss)
       });
     }
 
@@ -1873,6 +2029,12 @@ function doPost(e) {
       var checkTimeCol = refreshedHeaders.indexOf('Check_Time') + 1;
       var soLanCheckCol = refreshedHeaders.indexOf('So_lan_check') + 1;
 
+      var checkDateRaw = String(body.checkDate || '').trim();
+      var checkDateKey = /^\d{4}-\d{2}-\d{2}$/.test(checkDateRaw)
+        ? checkDateRaw
+        : Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
+      var checkDateDisplay = checkDateKey.slice(8, 10) + '/' + checkDateKey.slice(5, 7) + '/' + checkDateKey.slice(0, 4);
+
       if (type === 'AO' && checkAoCol) {
         targetSheet.getRange(rowIndex, checkAoCol).setValue('Đã Check Áo');
       }
@@ -1880,7 +2042,7 @@ function doPost(e) {
         targetSheet.getRange(rowIndex, checkGpsCol).setValue('Đã Check GPS');
       }
       if (checkTimeCol) {
-        targetSheet.getRange(rowIndex, checkTimeCol).setValue(new Date().toLocaleDateString('vi-VN'));
+        targetSheet.getRange(rowIndex, checkTimeCol).setValue(checkDateDisplay);
       }
       if (soLanCheckCol) {
         var currentCount = Number(targetSheet.getRange(rowIndex, soLanCheckCol).getValue() || 0) || 0;
@@ -1888,6 +2050,28 @@ function doPost(e) {
         // absoluteCount: dùng khi đồng bộ lại thao tác offline, tránh cộng trùng.
         var nextCount = requestedCount > 0 ? Math.max(currentCount, requestedCount) : currentCount + 1;
         targetSheet.getRange(rowIndex, soLanCheckCol).setValue(nextCount);
+      }
+
+      try {
+        var histHeaderIdx = {};
+        refreshedHeaders.forEach(function (h, i) {
+          var key = normalizeText(h).toLowerCase();
+          if (histHeaderIdx[key] === undefined) histHeaderIdx[key] = i;
+        });
+        var checkedRowValues = targetSheet.getRange(rowIndex, 1, 1, refreshedHeaders.length).getValues()[0];
+        var historyNow = new Date();
+        appendCheckHistory(ss, {
+          'Check_Date': checkDateKey,
+          'Checked_At': historyNow.toISOString(),
+          'Month_Tab': targetSheet.getName(),
+          'Row_Index': rowIndex,
+          'so_hd': histHeaderIdx['so_hd'] !== undefined ? checkedRowValues[histHeaderIdx['so_hd']] : '',
+          'CIF_CODE': histHeaderIdx['cif_code'] !== undefined ? checkedRowValues[histHeaderIdx['cif_code']] : '',
+          'Ten_khach_hang': histHeaderIdx['ten_khach_hang'] !== undefined ? checkedRowValues[histHeaderIdx['ten_khach_hang']] : '',
+          'Check_Type': type
+        });
+      } catch (historyErr) {
+        console.error('recordCheckMonth history failed: ' + (historyErr && historyErr.message ? historyErr.message : historyErr));
       }
 
       return responseJson({ success: true, message: 'Ghi nhận check thành công' });
@@ -2303,6 +2487,30 @@ function doPost(e) {
       return responseJson({ success: true, message: 'Gán ngược GPS hoàn tất! Cập nhật ' + assignedNewCount + ' khách (New), ' + assignedOldCount + ' khách (Old).' });
     }
 
+    if (action === 'saveDanhBa') {
+      return responseJson(runDanhBaWrite(ss, body));
+    }
+
+    if (action === 'saveDanhBaBulk') {
+      var dbLock = LockService.getScriptLock();
+      if (!dbLock.tryLock(30000)) {
+        return responseJson({ success: false, message: 'Đang có tiến trình danh bạ khác chạy. Thử lại sau ít giây.' });
+      }
+      try {
+        return responseJson(runDanhBaBulkWrite(ss, body));
+      } finally {
+        dbLock.releaseLock();
+      }
+    }
+
+    if (action === 'deleteDanhBa') {
+      return responseJson(deleteDanhBaEntry(ss, body));
+    }
+
+    if (action === 'savePhoneCols') {
+      return responseJson({ success: true, config: setPhoneColumnConfig(body) });
+    }
+
     return responseJson({ success: false, message: 'Action not supported: ' + action });
   } catch (err) {
     return responseJson({ success: false, message: String(err && err.message ? err.message : err) });
@@ -2315,4 +2523,397 @@ function getDefaultDataPayload() {
     data: [],
     headers: []
   };
+}
+
+// ── Danh bạ cuộc gọi (tab 'danhba') ──────────────────────────────────────
+// Tab 'danhba' chứa số do người dùng nhập trên web/app; getContacts gộp số từ
+// tab data (sdt, dalienhe_phone) với tab danhba để app Android chỉ cần 1 request.
+var DANHBA_HEADERS = ['so_dien_thoai', 'ten', 'mo_ta', 'nguon', 'ngay_cap_nhat'];
+var CONTACTS_CACHE_KEY = 'f88_contacts_book_v2';
+var PHONE_COL_CONFIG_KEY = 'f88_phone_columns_v1';
+var PHONE_COL_DEFAULTS = ['sdt', 'so dien thoai', 'dien thoai', 'dalienhe phone'];
+var PHONE_LABELS = {
+  'sdt': 'Số chính',
+  'so dien thoai': 'Số chính',
+  'dien thoai': 'Số chính',
+  'dalienhe phone': 'Số người liên hệ',
+  'phone': 'Số liên hệ'
+};
+var PHONE_PERSON_WORDS = {
+  'nguoi than': 'Người thân', 'than nhan': 'Người thân', 'vo': 'Vợ', 'chong': 'Chồng',
+  'con': 'Con', 'anh': 'Anh', 'chi': 'Chị', 'em': 'Em', 'ba': 'Bố', 'bo': 'Bố',
+  'me': 'Mẹ', 'ma': 'Mẹ', 'cha': 'Bố', 'ay': 'Ông/Bà', 'hong': 'Hàng xóm',
+  'co quan': 'Cơ quan', 'cq': 'Cơ quan', 'nha': 'Nhà', 'khac': 'Số khác', 'phu': 'Số phụ'
+};
+
+function normalizePhoneKey(value) {
+  var digits = String(value === null || value === undefined ? '' : value).replace(/\D/g, '');
+  if (digits.charAt(0) === '0') digits = digits.substring(1);
+  if (digits.indexOf('84') === 0 && digits.length >= 10) digits = digits.substring(2);
+  return digits;
+}
+
+// ── Cột số điện thoại tuỳ biến ────────────────────────────────────────────
+// Danh sách cột do người dùng nhập lưu ở Script Properties để web + app Android
+// cùng tra ra một khách từ nhiều số (số vợ, số con, số người thân...).
+
+function headerSlug(value) {
+  return stripDiacritics(String(value === null || value === undefined ? '' : value))
+    .replace(/đ/g, 'd').replace(/Đ/g, 'D')
+    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function getDataTabHeaders(ss) {
+  var sheet = ensureSheet(ss, 'data');
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  return sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(function (h) {
+    return String(h === null || h === undefined ? '' : h).trim();
+  }).filter(String);
+}
+
+function getPhoneColumnConfig() {
+  var cfg = { include: [], exclude: [] };
+  var raw = '';
+  try { raw = PropertiesService.getScriptProperties().getProperty(PHONE_COL_CONFIG_KEY) || ''; } catch (err) {}
+  if (!raw) return cfg;
+  try {
+    var parsed = JSON.parse(raw);
+    cfg.include = (parsed && Array.isArray(parsed.include) ? parsed.include : []).map(headerSlug).filter(String);
+    cfg.exclude = (parsed && Array.isArray(parsed.exclude) ? parsed.exclude : []).map(headerSlug).filter(String);
+  } catch (err) {}
+  return cfg;
+}
+
+function setPhoneColumnConfig(body) {
+  var cfg = {
+    include: (body && Array.isArray(body.include) ? body.include : []).map(headerSlug).filter(String),
+    exclude: (body && Array.isArray(body.exclude) ? body.exclude : []).map(headerSlug).filter(String)
+  };
+  var props = PropertiesService.getScriptProperties();
+  if (!cfg.include.length && !cfg.exclude.length) {
+    props.deleteProperty(PHONE_COL_CONFIG_KEY);
+  } else {
+    props.setProperty(PHONE_COL_CONFIG_KEY, JSON.stringify(cfg));
+  }
+  clearContactsCache();
+  return cfg;
+}
+
+function isPhoneColumnHeader(slug, cfg) {
+  if (!slug) return false;
+  if (cfg.exclude.indexOf(slug) !== -1) return false;
+  if (cfg.include.indexOf(slug) !== -1) return true;
+  if (PHONE_COL_DEFAULTS.indexOf(slug) !== -1) return true;
+  var tight = slug.replace(/ /g, '');
+  return tight.indexOf('sdt') !== -1 || tight.indexOf('dienthoai') !== -1
+    || tight.indexOf('phone') !== -1 || tight.indexOf('mobile') !== -1 || tight === 'didong';
+}
+
+// Chỉ nhận dãy khớp numbering VN: di động 10 số (0x), 11 số cũ (01x), cố định 02x.
+// GPS/số nhà toàn chữ số (vd 106.701234) vì vậy không lọt vào danh bạ.
+function toVnPhoneKey(digits) {
+  var d = String(digits === null || digits === undefined ? '' : digits).replace(/\D/g, '');
+  if (d.length < 9 || d.length > 13) return '';
+  var key = normalizePhoneKey(d);
+  if (/^[35789]\d{8}$/.test(key)) return key;
+  if (/^1[2689]\d{8}$/.test(key)) return key;
+  if (/^2[2-9]\d{8}$/.test(key)) return key;
+  return '';
+}
+
+// Một ô có thể ghi nhiều số (ngăn bằng , ; / xuống dòng) hoặc một số có khoảng trắng.
+function parsePhoneTokens(raw) {
+  var text = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (!text) return [];
+  var candidates = [{ raw: text, digits: text.replace(/\D/g, '') }];
+  var parts = text.split(/[,;\/\n]/);
+  for (var p = 0; p < parts.length; p++) {
+    var part = String(parts[p] || '').trim();
+    if (!part) continue;
+    candidates.push({ raw: part, digits: part.replace(/\D/g, '') });
+  }
+  var out = [];
+  var seen = {};
+  for (var i = 0; i < candidates.length; i++) {
+    var key = toVnPhoneKey(candidates[i].digits);
+    if (!key || seen[key]) continue;
+    seen[key] = true;
+    out.push({ raw: candidates[i].raw, key: key });
+  }
+  return out;
+}
+
+function phoneColumnLabel(slug) {
+  if (PHONE_LABELS[slug]) return PHONE_LABELS[slug];
+  var who = slug
+    .replace(/sdt|so dien thoai|dien thoai|phone|mobile|di dong|number|so /g, ' ')
+    .replace(/\s+/g, ' ').trim();
+  if (!who) return 'Số khách';
+  var keys = Object.keys(PHONE_PERSON_WORDS);
+  for (var i = 0; i < keys.length; i++) {
+    if (who === keys[i] || who.indexOf(keys[i]) !== -1) return 'Số ' + PHONE_PERSON_WORDS[keys[i]];
+  }
+  return 'Số ' + who;
+}
+
+function ensureDanhBaSheet(ss) {
+  var sheet = ensureSheet(ss, 'danhba');
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, DANHBA_HEADERS.length).setValues([DANHBA_HEADERS]);
+    sheet.getRange(1, 1, 1, DANHBA_HEADERS.length).setFontWeight('bold');
+    return sheet;
+  }
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(normalizeText);
+  var lower = headers.map(function (h) { return String(h).toLowerCase(); });
+  var changed = false;
+  DANHBA_HEADERS.forEach(function (header) {
+    if (lower.indexOf(header.toLowerCase()) !== -1) return;
+    headers.push(header);
+    lower.push(header.toLowerCase());
+    changed = true;
+  });
+  if (changed) {
+    sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+    sheet.getRange(1, 1, 1, headers.length).setFontWeight('bold');
+  }
+  return sheet;
+}
+
+function getDanhBaColumnMap(sheet) {
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(normalizeText);
+  var map = {};
+  headers.forEach(function (h, i) {
+    var key = String(h).toLowerCase();
+    if (key && map[key] === undefined) map[key] = i + 1;
+  });
+  return map;
+}
+
+function getDanhBaRows(ss) {
+  var sheet = ensureDanhBaSheet(ss);
+  var values = sheet.getDataRange().getValues();
+  if (!values || values.length <= 1) return [];
+  var headers = values[0].map(normalizeText);
+  var rows = [];
+  for (var r = 1; r < values.length; r++) {
+    var row = {};
+    var filled = false;
+    for (var c = 0; c < headers.length; c++) {
+      if (!headers[c]) continue;
+      var raw = values[r][c];
+      var val = raw instanceof Date
+        ? Utilities.formatDate(raw, Session.getScriptTimeZone(), 'dd/MM/yyyy')
+        : String(raw === null || raw === undefined ? '' : raw).trim();
+      row[headers[c]] = val;
+      if (val !== '') filled = true;
+    }
+    if (!filled) continue;
+    row.rowIndex = r + 1;
+    row.phone_key = normalizePhoneKey(row.so_dien_thoai);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function writeDanhBaEntry(sheet, colMap, entry, rowIndex) {
+  var target = rowIndex || (sheet.getLastRow() + 1);
+  var values = {
+    so_dien_thoai: String(entry.so_dien_thoai === null || entry.so_dien_thoai === undefined ? '' : entry.so_dien_thoai).trim(),
+    ten: String(entry.ten === null || entry.ten === undefined ? '' : entry.ten).trim(),
+    mo_ta: String(entry.mo_ta === null || entry.mo_ta === undefined ? '' : entry.mo_ta).trim(),
+    nguon: String(entry.nguon === null || entry.nguon === undefined ? '' : entry.nguon).trim() || 'web',
+    ngay_cap_nhat: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm')
+  };
+  Object.keys(values).forEach(function (header) {
+    var col = colMap[header];
+    if (col) sheet.getRange(target, col).setValue(values[header]);
+  });
+  return target;
+}
+
+function runDanhBaWrite(ss, body) {
+  var key = normalizePhoneKey(body.so_dien_thoai);
+  if (!key) return { success: false, message: 'Số điện thoại không hợp lệ.' };
+  if (!String(body.ten || '').trim()) return { success: false, message: 'Cần nhập tên cho số ' + body.so_dien_thoai + '.' };
+  var sheet = ensureDanhBaSheet(ss);
+  var colMap = getDanhBaColumnMap(sheet);
+  var rows = getDanhBaRows(ss);
+  var existing = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].phone_key === key) { existing = rows[i]; break; }
+  }
+  var rowIndex = writeDanhBaEntry(sheet, colMap, body, existing ? existing.rowIndex : 0);
+  clearContactsCache();
+  return { success: true, rowIndex: rowIndex, created: !existing, phone_key: key };
+}
+
+function runDanhBaBulkWrite(ss, body) {
+  var items = body && Array.isArray(body.items) ? body.items : [];
+  if (!items.length) return { success: false, message: 'Danh sách số cần lưu đang trống.' };
+  var sheet = ensureDanhBaSheet(ss);
+  var colMap = getDanhBaColumnMap(sheet);
+  var byKey = {};
+  getDanhBaRows(ss).forEach(function (r) { if (r.phone_key && !byKey[r.phone_key]) byKey[r.phone_key] = r; });
+  var created = 0;
+  var updated = 0;
+  var skipped = 0;
+  items.forEach(function (item) {
+    var key = normalizePhoneKey(item && item.so_dien_thoai);
+    var name = String((item && item.ten) || '').trim();
+    if (!key || key.length < 8 || !name) { skipped += 1; return; }
+    var existing = byKey[key];
+    var rowIndex = writeDanhBaEntry(sheet, colMap, {
+      so_dien_thoai: item.so_dien_thoai,
+      ten: name,
+      mo_ta: item.mo_ta,
+      nguon: item.nguon || 'import_data'
+    }, existing ? existing.rowIndex : 0);
+    if (existing) { updated += 1; } else { created += 1; byKey[key] = { rowIndex: rowIndex, phone_key: key }; }
+  });
+  clearContactsCache();
+  return { success: true, created: created, updated: updated, skipped: skipped, total: items.length };
+}
+
+function deleteDanhBaEntry(ss, body) {
+  var sheet = ensureDanhBaSheet(ss);
+  var rowIndex = Number(body.rowIndex || 0);
+  if (!rowIndex) {
+    var key = normalizePhoneKey(body.so_dien_thoai);
+    if (!key) return { success: false, message: 'Thiếu số điện thoại hoặc dòng cần xóa.' };
+    var rows = getDanhBaRows(ss);
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].phone_key === key) { rowIndex = rows[i].rowIndex; break; }
+    }
+  }
+  if (!rowIndex) return { success: false, message: 'Không tìm thấy số này trong tab danhba.' };
+  sheet.deleteRow(rowIndex);
+  clearContactsCache();
+  return { success: true, rowIndex: rowIndex };
+}
+
+function clearContactsCache() {
+  try { CacheService.getScriptCache().remove(CONTACTS_CACHE_KEY); } catch (err) {}
+}
+
+function collectDataTabPhones(rows, cfg) {
+  var map = {};
+  var order = [];
+  var usedColumns = {};
+  var config = cfg || { include: [], exclude: [] };
+  (rows || []).forEach(function (row) {
+    var low = {};
+    Object.keys(row).forEach(function (k) {
+      var key = String(k).toLowerCase();
+      var val = row[k];
+      if (val === null || val === undefined) return;
+      val = String(val).trim();
+      if (val === '' || low[key] !== undefined) return;
+      low[key] = val;
+    });
+    var name = low['ten_khach_hang'] || low['ten'] || '';
+    if (!name) return;
+    var notes = [];
+    if (low['so_hd']) notes.push(/^HD/i.test(low['so_hd']) ? low['so_hd'] : 'HĐ ' + low['so_hd']);
+    if (low['du_no_goc']) notes.push('Nợ ' + low['du_no_goc']);
+    if (low['note_case']) notes.push(low['note_case']);
+    var so_hd = low['so_hd'] || '';
+
+    Object.keys(row).forEach(function (header) {
+      var slug = headerSlug(header);
+      if (!isPhoneColumnHeader(slug, config)) return;
+      var tokens = parsePhoneTokens(row[header]);
+      if (!tokens.length) return;
+      usedColumns[header] = (usedColumns[header] || 0) + tokens.length;
+      var label = phoneColumnLabel(slug);
+      tokens.forEach(function (token) {
+        var existing = map[token.key];
+        if (existing) {
+          // Số người thân dùng chung cho nhiều hợp đồng: giữ khách chính, ghi thêm khách phụ.
+          if (existing.ten !== name && (existing.also || []).length < 2 && !isAlsoExisting(existing, name)) {
+            existing.also = existing.also || [];
+            existing.also.push({ ten: name, so_hd: so_hd, du_no_goc: low['du_no_goc'] || '' });
+          }
+          return;
+        }
+        map[token.key] = {
+          so_dien_thoai: token.raw,
+          phone_key: token.key,
+          ten: name,
+          mo_ta: notes.join(' • '),
+          nhan: label,
+          also: [],
+          so_hd: so_hd,
+          cif: low['cif_code'] || '',
+          du_no_goc: low['du_no_goc'] || '',
+          note_case: low['note_case'] || '',
+          bucket: low['bucket_hien_tai'] || low['bucket_goc'] || '',
+          tu: 'data'
+        };
+        order.push(token.key);
+      });
+    });
+  });
+  return { map: map, order: order, usedColumns: usedColumns };
+}
+
+function isAlsoExisting(contact, name) {
+  var also = contact.also || [];
+  for (var i = 0; i < also.length; i++) {
+    if (also[i] && also[i].ten === name) return true;
+  }
+  return false;
+}
+
+function buildContactBook(ss) {
+  var cached = null;
+  try { cached = CacheService.getScriptCache().get(CONTACTS_CACHE_KEY); } catch (err) {}
+  if (cached) {
+    try { return JSON.parse(cached); } catch (err) {}
+  }
+  var dataResult = getSheetRowsAsObjects(ensureSheet(ss, 'data'));
+  var phoneCfg = getPhoneColumnConfig();
+  var book = collectDataTabPhones(dataResult.rows, phoneCfg);
+  var map = book.map;
+  var order = book.order;
+  getDanhBaRows(ss).forEach(function (r) {
+    var key = r.phone_key || normalizePhoneKey(r.so_dien_thoai);
+    if (!key) return;
+    var base = map[key] || {};
+    map[key] = {
+      so_dien_thoai: r.so_dien_thoai || base.so_dien_thoai || '',
+      phone_key: key,
+      ten: r.ten || base.ten || '',
+      mo_ta: r.mo_ta || base.mo_ta || '',
+      nhan: base.nhan || 'Số đã lưu',
+      so_hd: base.so_hd || '',
+      cif: base.cif || '',
+      du_no_goc: base.du_no_goc || '',
+      note_case: base.note_case || '',
+      bucket: base.bucket || '',
+      also: base.also || [],
+      tu: 'danhba',
+      nguon: r.nguon || 'web',
+      ngay_cap_nhat: r.ngay_cap_nhat || ''
+    };
+    if (order.indexOf(key) === -1) order.push(key);
+  });
+  var contacts = order.map(function (k) { return map[k]; }).filter(function (c) { return c.ten && c.phone_key; });
+  var usedColumns = Object.keys(book.usedColumns || {}).map(function (h) {
+    return { header: h, count: book.usedColumns[h] };
+  }).sort(function (a, b) { return b.count - a.count; });
+  var payload = {
+    success: true,
+    count: contacts.length,
+    dataRows: (dataResult.rows || []).length,
+    updatedAt: new Date().toISOString(),
+    phoneColumns: { defaults: PHONE_COL_DEFAULTS, include: phoneCfg.include, exclude: phoneCfg.exclude, used: usedColumns },
+    contacts: contacts
+  };
+  var text = JSON.stringify(payload);
+  if (text.length < 90000) {
+    try { CacheService.getScriptCache().put(CONTACTS_CACHE_KEY, text, 21600); } catch (err) {}
+  }
+  return payload;
 }

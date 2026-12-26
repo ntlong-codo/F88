@@ -15,6 +15,7 @@ window.appState = {
   paymentPeriodsData: null,
   deadlineFilter: '',
   apFilterType: 'mixed',
+  apText: '',
   expandedApGroupKey: null,
   expandedApChildKey: null,
   selectedMonth: '',
@@ -958,12 +959,21 @@ function applyApFilter(data) {
         })
         .sort((a, b) => (a.nearestKm ?? Number.MAX_SAFE_INTEGER) - (b.nearestKm ?? Number.MAX_SAFE_INTEGER));
 
+      // Gõ tên ấp/xã: khớp kiểu bỏ dấu + khớp từng chữ, "ấp 1" không ăn nhầm "ấp 11".
+      const apText = String(window.appState.apText || '').trim();
+      const placeMatch = window.F88Priority && typeof window.F88Priority.matchPlace === 'function';
+      const xaSelfMatch = !!(apText && placeMatch && window.F88Priority.matchPlace(apText, entry.label, entry.xaphuong));
+      const shownApEntries = apText && placeMatch && !xaSelfMatch
+        ? apEntries.filter((apEntry) => window.F88Priority.matchPlace(apText, apEntry.label, [apEntry.xaphuong, apEntry.quanhuyen, apEntry.tinhtp]))
+        : apEntries;
+      if (apText && placeMatch && !xaSelfMatch && !shownApEntries.length) return null;
+
       const uniqueCustomers = [];
-      apEntries.forEach((apEntry) => apEntry.customers.forEach((customer) => {
+      shownApEntries.forEach((apEntry) => apEntry.customers.forEach((customer) => {
         if (uniqueCustomers.indexOf(customer) === -1) uniqueCustomers.push(customer);
       }));
 
-      const allCoords = apEntries.flatMap((apEntry) => apEntry.coords);
+      const allCoords = shownApEntries.flatMap((apEntry) => apEntry.coords);
       const center = allCoords.length ? {
         lat: allCoords.reduce((sum, coord) => sum + coord.lat, 0) / allCoords.length,
         lng: allCoords.reduce((sum, coord) => sum + coord.lng, 0) / allCoords.length
@@ -980,9 +990,10 @@ function applyApFilter(data) {
         coords: allCoords,
         center,
         nearestKm: nearestKm ?? fallbackNearestKm,
-        apGroups: apEntries
+        apGroups: shownApEntries
       };
     })
+    .filter(Boolean)
     .sort((a, b) => {
       const left = [a.tinhtp, a.quanhuyen, a.xaphuong].join(' ').localeCompare([b.tinhtp, b.quanhuyen, b.xaphuong].join(' '), 'vi');
       if (left !== 0) return left;
@@ -1021,9 +1032,31 @@ function renderApGroupCards(entries) {
       container.innerHTML = `
         <div class="mb-2 d-flex gap-2">
           <button class="btn btn-sm btn-outline-secondary" type="button" id="backToApGroupBtn">← Quay lại danh sách ấp</button>
+          <button class="btn btn-sm btn-outline-primary fw-bold text-nowrap" type="button" id="askApPhotosBtn">📷 Ảnh cả ấp · ${childEntry.count} khách</button>
         </div>
         ${customers}
       `;
+
+      const askBtn = document.getElementById('askApPhotosBtn');
+      if (askBtn) {
+        askBtn.addEventListener('click', () => {
+          const photos = window.F88Photos;
+          if (!photos || typeof photos.openAskBoard !== 'function') {
+            showToast('api.js còn cũ – bấm Ctrl+F5 để nạp bảng ảnh hỏi dân.', 'danger');
+            return;
+          }
+          const apTitle = [childEntry.label, childEntry.xaphuong].filter(Boolean).join(' • ');
+          const boardOpts = {
+            title: apTitle,
+            ap: childEntry.label,
+            period: window.appState.selectedMonth,
+            pool: window.appState.allData
+          };
+          if (!photos.openAskBoard(childEntry.customers, boardOpts)) {
+            showToast('Ấp này chưa có khách nào để hỏi ảnh.', 'warning');
+          }
+        });
+      }
 
       const backBtn = document.getElementById('backToApGroupBtn');
       if (backBtn) {
@@ -1309,6 +1342,7 @@ function filterData() {
 
   if (window.appState.apFilterEnabled) {
     const apEntries = applyApFilter(filtered);
+    autoExpandApSelection(apEntries);
     window.appState.filteredData = filtered;
     const pageControls = document.getElementById('customerPageControls');
     if (pageControls) pageControls.innerHTML = '';
@@ -4248,6 +4282,26 @@ function setApFilterType(type) {
   filterData();
 }
 
+// Gõ tên ấp/xã trong chế độ Ấp: khớp bỏ dấu, số khớp nguyên chữ nên "ấp 1" không nhằm "ấp 11".
+function setApTextFilter(value) {
+  window.appState.apText = String(value || '').trim();
+  window.appState.expandedApGroupKey = null;
+  window.appState.expandedApChildKey = null;
+  filterData();
+}
+
+function autoExpandApSelection(entries) {
+  if (!String(window.appState.apText || '').trim()) return;
+  const hits = [];
+  (entries || []).forEach((entry) => {
+    (entry.apGroups || []).forEach((apEntry) => hits.push({ xa: entry.key, ap: apEntry.key }));
+  });
+  if (hits.length === 1) {
+    window.appState.expandedApGroupKey = hits[0].xa;
+    window.appState.expandedApChildKey = hits[0].ap;
+  }
+}
+
 function toggleGpsFilterMode() {
   const box = document.getElementById('gpsFilterControlBox');
   const button = document.getElementById('gpsFilterToggleBtn');
@@ -4292,6 +4346,11 @@ function toggleApFilterMode() {
   window.appState.expandedApChildKey = null;
   const switchBox = document.getElementById('apFilterModeSwitch');
   if (switchBox) switchBox.classList.toggle('d-none', !nextState);
+  if (!nextState) {
+    window.appState.apText = '';
+    const apTextBox = document.getElementById('apTextFilter');
+    if (apTextBox) apTextBox.value = '';
+  }
 
   button.textContent = nextState ? '🏡 Ấp: BẬT' : '🏡 Ấp: TẮT';
   button.classList.toggle('btn-primary', nextState);
@@ -4345,6 +4404,7 @@ window.toggleApFilterMode = toggleApFilterMode;
 window.toggleDailyPlanFilterMode = toggleDailyPlanFilterMode;
 window.setCustomerPlanToday = setCustomerPlanToday;
 window.setApFilterType = setApFilterType;
+window.setApTextFilter = setApTextFilter;
 window.syncMonthAndReload = syncMonthAndReload;
 window.filterData = filterData;
 window.updateFilterCount = updateFilterCount;
@@ -4360,6 +4420,9 @@ window.resetFilters = function () {
   document.getElementById('filterProvinceType').value = 'all';
   document.getElementById('filterTamTru').value = 'all';
   document.getElementById('searchKeyword').value = '';
+  window.appState.apText = '';
+  const apTextReset = document.getElementById('apTextFilter');
+  if (apTextReset) apTextReset.value = '';
   document.getElementById('gpsFilterCheckState').value = 'ChuaCheck';
   document.getElementById('gpsFilterType').value = 'all';
   window.appState.gpsFilterEnabled = false;

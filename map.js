@@ -1186,9 +1186,38 @@ function buildCustomerPopupHtml(customer) {
         <button type="button" class="btn btn-sm btn-success" onclick="window.doMapCustomerCheckGps(${rowIndex})">📍 Check</button>
         <button type="button" class="btn btn-sm btn-warning text-white" onclick="window.doMapCustomerCheckAo(${rowIndex})">🛡️ Ảo</button>
         <button type="button" class="btn btn-sm btn-primary" onclick="window.openCustomerDirections(${rowIndex})">🧭 Đường</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="window.openMapAskBoard(${rowIndex})">📷 Hỏi dân</button>
       </div>
     </div>
   `;
+}
+
+// Ấp của khách này có những ai, cầm ảnh cả ấp đi hỏi dân (lấy từ dữ liệu tháng, không chỉ 20 điểm đang hiện).
+function openMapAskBoard(rowIndex) {
+  const shared = window.F88Priority;
+  const photos = window.F88Photos;
+  if (!shared || typeof shared.sameWard !== 'function' || !photos || typeof photos.openAskBoard !== 'function') {
+    showToast('api.js còn cũ – bấm Ctrl+F5 để nạp bảng ảnh hỏi dân.', 'danger');
+    return;
+  }
+  const pool = Array.isArray(window.mapState.allData) && window.mapState.allData.length
+    ? window.mapState.allData : (window.mapState.filteredData || []);
+  const customer = getMapCustomerByRowIndex(rowIndex) ||
+    (window.mapState.filteredData || []).find((item) => Number(item.rowIndex || item['rowIndex'] || 0) === Number(rowIndex));
+  if (!customer) { showToast('Không tìm thấy khách này trong dữ liệu tháng.', 'warning'); return; }
+  const rows = pool.filter((row) => row && shared.sameWard(row, customer));
+  const ward = shared.wardOf(customer);
+  if (!rows.length) { showToast('Cả ấp chưa có khách nào để hỏi ảnh.', 'warning'); return; }
+  if (!photos.openAskBoard(rows, {
+    title: ward.fullLabel || ward.label,
+    anchor: customer,
+    wardKey: ward.key,
+    ap: ward.ap,
+    period: window.mapState.selectedMonth,
+    pool: pool
+  })) {
+    showToast('Cả ấp này chưa có khách nào để hỏi ảnh.', 'warning');
+  }
 }
 
 function getMapGroupMarkerIcon(customers, label) {
@@ -1242,6 +1271,7 @@ function buildMapGroupPopupHtml(items) {
           <button type="button" class="btn btn-sm btn-success" onclick="window.doMapCustomerCheckGps(${rowIndex})">📍 Check</button>
           <button type="button" class="btn btn-sm btn-warning text-white" onclick="window.doMapCustomerCheckAo(${rowIndex})">🛡️ Ảo</button>
           <button type="button" class="btn btn-sm btn-primary" onclick="window.openCustomerDirections(${rowIndex})">🧭</button>
+          <button type="button" class="btn btn-sm btn-outline-secondary" title="Ảnh cả ấp để hỏi dân" onclick="window.openMapAskBoard(${rowIndex})">📷</button>
         </div>
       </div>
     `;
@@ -2458,6 +2488,7 @@ window.resetMapFilters = resetMapFilters;
 window.toggleMapCaseIgnoreDue = toggleMapCaseIgnoreDue;
 window.toggleMapCaseSameWard = toggleMapCaseSameWard;
 window.changeMapCaseMinScore = changeMapCaseMinScore;
+window.openMapAskBoard = openMapAskBoard;
 
 window.refreshAfterOfflineFlush = function () {
   if (typeof loadMapDataAndRender === 'function') {

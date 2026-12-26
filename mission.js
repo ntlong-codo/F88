@@ -1987,6 +1987,12 @@
     return encodeURIComponent(raw.toLowerCase());
   }
 
+  function photoUrls(items) {
+    return (items || []).map(function (item) {
+      return typeof item === 'string' ? item : ((item && item.u) || '');
+    }).filter(Boolean);
+  }
+
   function readPhotos(customer, rowIndex) {
     var list = [];
     if (window.F88Photos && typeof window.F88Photos.getAll === 'function') {
@@ -1997,7 +2003,7 @@
         if (curRaw) {
           if (curRaw.charAt(0) === '[') {
             var arr = JSON.parse(curRaw);
-            list = Array.isArray(arr) ? arr : [];
+            list = photoUrls(Array.isArray(arr) ? arr : []);
           } else {
             list = [curRaw];
           }
@@ -2092,6 +2098,32 @@
     if (!stop) return;
     if (window.F88Photos && typeof window.F88Photos.openModal === 'function') {
       if (!window.F88Photos.openModal(stop.customer, rowIndex, startIndex || 0)) showToast('Khách chưa có ảnh.', 'warning');
+    }
+  }
+
+  // Vào tới ấp là cầm ảnh cả ấp đi hỏi dân, thay vì mở từng khách.
+  function openMissionAskBoard(rowIndex) {
+    var stop = findMissionStop(rowIndex);
+    if (!stop) return;
+    var shared = window.F88Priority;
+    var photos = window.F88Photos;
+    if (!shared || typeof shared.sameWard !== 'function' || !photos || typeof photos.openAskBoard !== 'function') {
+      showToast('api.js còn cũ – bấm Ctrl+F5 để nạp bảng ảnh hỏi dân.', 'danger');
+      return;
+    }
+    var pool = Array.isArray(state.allData) && state.allData.length ? state.allData : (state.stops || []).map(function (s) { return s.customer; });
+    var rows = pool.filter(function (row) { return row && shared.sameWard(row, stop.customer); });
+    if (!rows.length) rows = [stop.customer];
+    var ward = shared.wardOf(stop.customer);
+    if (!photos.openAskBoard(rows, {
+      title: ward.fullLabel || ward.label,
+      anchor: stop.customer,
+      wardKey: ward.key,
+      ap: ward.ap,
+      period: state.selectedMonth,
+      pool: pool
+    })) {
+      showToast('Cả ấp này chưa có khách nào để hỏi ảnh.', 'warning');
     }
   }
 
@@ -2755,6 +2787,7 @@
           '<button type="button" class="btn btn-sm btn-success fw-bold" onclick="event.stopPropagation(); performMissionCheck(' + rowIndex + ', \'GPS\')">📍 Check GPS</button>' +
           '<a class="btn btn-sm btn-outline-primary fw-bold" href="' + dirUrl + '" target="_blank" rel="noopener" onclick="event.stopPropagation()">🧭 Chỉ đường</a>' +
           (phone ? '<a class="btn btn-sm btn-outline-success fw-bold" href="tel:' + escapeHtml(phone.replace(/[^\d+]/g, '')) + '" onclick="event.stopPropagation()">📞 Gọi</a>' : '') +
+          '<button type="button" class="btn btn-sm btn-outline-secondary fw-bold" title="Ảnh cả ấp để hỏi dân" onclick="event.stopPropagation(); openMissionAskBoard(' + rowIndex + ')">📷 Hỏi dân</button>' +
         '</div>' +
       '</div>';
     }
@@ -3960,6 +3993,7 @@
   window.performMissionCheck = performMissionCheck;
   window.handleMissionPhotoUpload = handleMissionPhotoUpload;
   window.openMissionPhotoModal = openMissionPhotoModal;
+  window.openMissionAskBoard = openMissionAskBoard;
   window.deleteMissionPhoto = deleteMissionPhoto;
   window.deleteMissionPhotoAt = deleteMissionPhotoAt;
   window.captureMissionApGps = captureMissionApGps;

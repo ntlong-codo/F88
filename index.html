@@ -440,6 +440,7 @@
             <li><a class="dropdown-item" href="map.html">🗺️ Bản đồ</a></li>
             <li><a class="dropdown-item" href="priority.html">⭐ Ưu tiên</a></li>
             <li><a class="dropdown-item" href="mission.html">🧭 Nhiệm vụ ngày</a></li>
+            <li><a class="dropdown-item" href="danhba/danhba.html">📇 Danh bạ cuộc gọi</a></li>
             <li><hr class="dropdown-divider" /></li>
             <li><h6 class="dropdown-header">Dữ liệu</h6></li>
             <li><button class="dropdown-item" type="button" onclick="exportFilteredCsv()">⬇️ Xuất CSV (đang lọc)</button></li>
@@ -557,6 +558,12 @@
         <button type="button" class="btn btn-outline-primary" id="apFilterTypeOldBtn" onclick="setApFilterType('ap_old')">Ấp cũ</button>
         <button type="button" class="btn btn-outline-primary" id="apFilterTypeNewBtn" onclick="setApFilterType('ap_new')">Ấp mới</button>
       </div>
+      <div class="input-group input-group-sm mt-2">
+        <span class="input-group-text bg-white">🏡</span>
+        <input id="apTextFilter" type="search" class="form-control" placeholder="Gõ tên ấp, xã (không cần dấu, ví dụ: ấp 4)" aria-label="Tìm ấp" oninput="setApTextFilter(this.value)" autocomplete="off" />
+        <button type="button" class="btn btn-outline-secondary" onclick="setApTextFilter(''); document.getElementById('apTextFilter').value = '';">✕</button>
+      </div>
+      <div class="small text-secondary mt-1">Gõ chữ số thì phải khớp đúng: "ấp 1" không gồm "ấp 11". Trúng 1 ấp là mở thẳng danh sách khách.</div>
     </div>
 
     <div id="gpsFilterControlBox" class="card p-2 mb-3 bg-light border-danger d-none">

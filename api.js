@@ -1,5 +1,5 @@
 (function () {
-  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbwX_QyhBp0OZBJ5fy9nUUJgFkZubCcTu1Mk4XouKwl-QBlBO61yYwobIW6y9yhQ5_o/exec';
+  window.F88_API_URL = window.F88_API_URL || 'https://script.google.com/macros/s/AKfycbwMqW9fjP3KoOCa21752jUY6yS8vGWLaXe3h9P1iEaQCh8noGJx2FllBzZem9RiTjoF/exec';
 
   function ensureAuthed() {
     if (window.F88Auth && !window.F88Auth.isAuthed()) {
@@ -496,6 +496,56 @@
       .replace(/[^a-z0-9]/g, '');
   }
 
+  // Bỏ dấu nhưng giữ khoảng trắng để tách từng chữ, dùng cho ô tìm ấp/tên khách.
+  function foldText(value) {
+    return String(value == null ? '' : value)
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  }
+
+  var PLACE_TYPE_WORDS = {
+    ap: 1, thon: 1, khu: 1, pho: 1, lien: 1, quan: 1, huyen: 1, xa: 1, phuong: 1,
+    thi: 1, tran: 1, tinh: 1, thanh: 1, tp: 1, duong: 1, so: 1, kv: 1, tx: 1, khupho: 1
+  };
+
+  function placeTokens(value) {
+    if (Array.isArray(value)) {
+      return value.reduce(function (out, part) {
+        placeTokens(part).forEach(function (token) { if (out.indexOf(token) === -1) out.push(token); });
+        return out;
+      }, []);
+    }
+    return foldText(value).split(' ').filter(function (token) {
+      return token && !PLACE_TYPE_WORDS[token];
+    });
+  }
+
+  // Gõ "ấp 1" phải ra Ấp 1 chứ không ra Ấp 11: chữ số chỉ khớp nguyên từ, chữ thì khớp đầu từ.
+  function matchPlace(query) {
+    var wanted = placeTokens(query);
+    if (!wanted.length) return true;
+    var pools = Array.prototype.slice.call(arguments, 1).map(function (part) { return placeTokens(part); });
+    function hits(list) {
+      return wanted.every(function (word) {
+        return list.some(function (token) {
+          if (token === word) return true;
+          return word.length >= 2 && /[a-z]/.test(word) && token.indexOf(word) === 0;
+        });
+      });
+    }
+    if (pools.some(hits)) return true;
+    var merged = pools.reduce(function (out, list) {
+      list.forEach(function (token) { if (out.indexOf(token) === -1) out.push(token); });
+      return out;
+    }, []);
+    return !!merged.length && hits(merged);
+  }
+
   function normalizeVehicle(value) {
     var v = toText(value);
     if (!v) return '';
@@ -873,7 +923,288 @@
     caseTiers: CASE_TIERS,
     config: { classificationWeights: CLASSIFICATION_WEIGHTS, dataAdjustmentCap: DATA_ADJUSTMENT_CAP, vehicleScores: VEHICLE_SCORES, caseBuckets: CASE_BUCKETS },
     normalizeVehicle: normalizeVehicle,
-    parseDate: parseDate
+    parseDate: parseDate,
+    foldText: foldText,
+    placeTokens: placeTokens,
+    matchPlace: matchPlace,
+    normalizePlace: normalizePlace
+  };
+})();
+
+// Hồ sơ ấp: đọc từ 2 cache danh sách ấp (trang Ấp lưu ap_new/ap_old, nhiệm vụ ngày lưu apNew/apOld).
+(function () {
+  var AP_CACHE_KEYS = ['f88_ap_list_cache_v1', 'f88_ap_cache_v1'];
+  var AP_FIELDS = {
+    ap: ['ap', 'AP', 'ten_ap'],
+    xaphuong: ['xaphuong', 'xa_phuong', 'xa'],
+    quanhuyen: ['quanhuyen', 'quan_huyen', 'huyen'],
+    tinhtp: ['tinhtp', 'tinh_tp', 'tinh'],
+    gps: ['GPS', 'gps'],
+    ten_cu: ['ten_cu', 'ap_cu'],
+    dac_diem: ['dac_diem', 'dacdiem'],
+    can_bo: ['can_bo', 'can_bo_ap'],
+    ghi_chu: ['ghi_chu', 'ghichu']
+  };
+  var DAC_DIEM_GOOD = ['de', 'thuan loi', 'quen than', 'dan than thien'];
+  var DAC_DIEM_HARD = ['kho', 'rong', 'bo di', 'vang', 'vat xa', 'chong mat', 'di lai'];
+  var CAN_BO_PRESET_ROLES = ['Trưởng ấp', 'Phó ấp', 'Công an ấp', 'Tổ trưởng', 'Hội phụ nữ'];
+
+  function shared() { return window.F88Priority || {}; }
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  function pickField(row, names) {
+    var lower = {};
+    Object.keys(row).forEach(function (key) { lower[String(key).toLowerCase()] = row[key]; });
+    for (var i = 0; i < names.length; i += 1) {
+      var value = lower[String(names[i]).toLowerCase()];
+      if (value !== undefined && value !== null && String(value).trim() !== '') return String(value).trim();
+    }
+    return '';
+  }
+
+  function normalizeRow(row, tabName) {
+    var out = { tabName: tabName, rowIndex: Number(row.rowIndex || 0) };
+    Object.keys(AP_FIELDS).forEach(function (name) {
+      out[name] = pickField(row, AP_FIELDS[name]);
+    });
+    return out;
+  }
+
+  // Khoá ấp + xã phải trùng hệt công thức wardOf (normalizePlace nuốt cả dấu '|').
+  function placeKey(ap, commune) {
+    var norm = shared().normalizePlace || function (value) {
+      return String(value == null ? '' : value).toLowerCase().replace(/[^a-z0-9]/g, '');
+    };
+    return norm(((ap || commune) + '|' + commune));
+  }
+
+  function fold(text) {
+    var p = shared();
+    return p.foldText ? p.foldText(text) : String(text || '').toLowerCase();
+  }
+
+  function hasWord(text, word) {
+    return new RegExp('(^|[^a-z])' + word + '([^a-z]|$)').test(text);
+  }
+
+  function recordsFromCache(parsed) {
+    var out = [];
+    if (!parsed) return out;
+    [['ap_new', parsed.ap_new || parsed.apNew], ['ap_old', parsed.ap_old || parsed.apOld]].forEach(function (group) {
+      if (!Array.isArray(group[1])) return;
+      group[1].forEach(function (row) {
+        if (row && typeof row === 'object') out.push(normalizeRow(row, group[0]));
+      });
+    });
+    return out;
+  }
+
+  function readRecords() {
+    var out = [];
+    var index = {};
+    AP_CACHE_KEYS.forEach(function (cacheKey) {
+      var parsed = null;
+      try { parsed = JSON.parse(localStorage.getItem(cacheKey) || 'null'); } catch (e) { parsed = null; }
+      recordsFromCache(parsed).forEach(function (rec) {
+        var id = rec.rowIndex ? rec.tabName + '|' + rec.rowIndex : placeKey(rec.ap, rec.xaphuong);
+        var kept = index[id];
+        if (!kept) {
+          index[id] = rec;
+          out.push(rec);
+          return;
+        }
+        Object.keys(rec).forEach(function (name) {
+          if (!kept[name] && rec[name]) kept[name] = rec[name];
+        });
+      });
+    });
+    return out;
+  }
+
+  function findAp(ap, commune, wardKey) {
+    var key = wardKey || placeKey(ap, commune);
+    var recs = readRecords();
+    var matcher = shared().matchPlace;
+    var hit = null;
+    var i;
+    if (key) {
+      for (i = 0; i < recs.length; i += 1) {
+        if (placeKey(recs[i].ap, recs[i].xaphuong) === key || (recs[i].ten_cu && placeKey(recs[i].ten_cu, recs[i].xaphuong) === key)) {
+          hit = recs[i];
+          break;
+        }
+      }
+    }
+    if (!hit && ap && matcher) {
+      for (i = 0; i < recs.length; i += 1) {
+        if (matcher(ap, recs[i].ap, [recs[i].ten_cu]) && (!commune || matcher(commune, recs[i].xaphuong))) {
+          hit = recs[i];
+          break;
+        }
+      }
+    }
+    return hit;
+  }
+
+  function isCoordText(value) {
+    return (String(value || '').match(/-?\d{1,3}\.\d{3,}/g) || []).length >= 2;
+  }
+
+  function gpsLink(raw) {
+    var nums = String(raw || '').match(/-?\d+(?:\.\d+)?/g) || [];
+    if (nums.length < 2) return '';
+    return 'https://www.google.com/maps/dir/?api=1&destination=' + encodeURIComponent(nums[0] + ',' + nums[1]);
+  }
+
+  function coopState(value) {
+    var text = fold(value).replace(/[^a-z]/g, '');
+    if (!text) return '';
+    if (text.indexOf('khong') === 0 || text.indexOf('ko') === 0 || text.indexOf('no') === 0 || text.indexOf('chua') === 0 || text.indexOf('khukho') === 0) return 'no';
+    if (text.indexOf('hoptac') !== -1 || text.indexOf('co') === 0 || text.indexOf('ok') === 0 || text.indexOf('yes') === 0 || text.indexOf('tichcuc') === 0) return 'yes';
+    return 'other';
+  }
+
+  // Mỗi dòng một cán bộ: "Chức vụ | Tên | SĐT | GPS nhà | Hợp tác". Không có | thì tự tách số/GPS khỏi dòng chữ.
+  function cadres(rawText) {
+    var lines = String(rawText || '').split(/\r?\n/);
+    var out = [];
+    lines.forEach(function (line) {
+      var text = String(line || '').trim();
+      if (!text) return;
+      var parts = text.split('|').map(function (part) { return String(part || '').trim(); });
+      var role = parts[0] || '';
+      var name = parts[1] || '';
+      var phoneRaw = parts[2] || '';
+      var gps = parts[3] || '';
+      var coop = parts[4] || '';
+      if (parts.length === 1) {
+        var phone = role.match(/(0\d{8,10}|\+84\d{8,10})/);
+        if (phone) { phoneRaw = phone[0]; role = role.replace(phone[0], ' ').trim(); }
+        var coords = role.match(/-?\d{1,3}\.\d{3,}\s*[,;]\s*-?\d{1,3}\.\d{3,}/);
+        if (coords) { gps = coords[0]; role = role.replace(coords[0], ' ').trim(); }
+      }
+      out.push({
+        role: role,
+        name: name,
+        phone: String(phoneRaw || '').replace(/[^\d+]/g, ''),
+        phoneText: String(phoneRaw || '').trim(),
+        gps: String(gps || '').trim(),
+        coop: String(coop || '').trim(),
+        coopState: coopState(coop),
+        coopIcon: coopState(coop) === 'yes' ? '✅' : (coopState(coop) === 'no' ? '❌' : (coopState(coop) === 'other' ? '⚪' : ''))
+      });
+    });
+    return out;
+  }
+
+  function dacDiemList(rawText) {
+    return String(rawText || '').split(/[,\n;|]/).map(function (tag) { return String(tag || '').trim(); }).filter(Boolean);
+  }
+
+  function dacDiemTone(tag) {
+    var text = fold(tag);
+    for (var i = 0; i < DAC_DIEM_HARD.length; i += 1) {
+      if (hasWord(text, DAC_DIEM_HARD[i])) return 'hard';
+    }
+    for (var j = 0; j < DAC_DIEM_GOOD.length; j += 1) {
+      if (hasWord(text, DAC_DIEM_GOOD[j])) return 'good';
+    }
+    return 'info';
+  }
+
+  function dacDiemHtml(rawText, opts) {
+    var tags = dacDiemList(rawText);
+    if (!tags.length) return '';
+    var dark = !!(opts && opts.dark);
+    var tones = dark
+      ? { good: '#166534', hard: '#9a3412', info: '#1e3a5f' }
+      : { good: '#dcfce7', hard: '#ffedd5', info: '#e0f2fe' };
+    var inks = dark
+      ? { good: '#bbf7d0', hard: '#fed7aa', info: '#bae6fd' }
+      : { good: '#14532d', hard: '#7c2d12', info: '#075985' };
+    return tags.map(function (tag) {
+      var tone = dacDiemTone(tag);
+      return '<span style="display:inline-block;background:' + tones[tone] + ';color:' + inks[tone] + ';border-radius:999px;padding:2px 8px;font-size:11.5px;font-weight:700;margin:0 4px 4px 0;">' +
+        (tone === 'hard' ? '⚠️ ' : (tone === 'good' ? '👍 ' : '')) + esc(tag) + '</span>';
+    }).join('');
+  }
+
+  function cadresHtml(record, opts) {
+    var raw = typeof record === 'string' ? record : ((record || {}).can_bo || '');
+    var list = cadres(raw);
+    if (!list.length) return '';
+    var dark = !!(opts && opts.dark);
+    var ink = dark ? '#e2e8f0' : '#1f2937';
+    var muted = dark ? '#94a3b8' : '#6b7280';
+    var rule = dark ? '#1e293b' : '#e5e7eb';
+    return list.map(function (cadre) {
+      var route = cadre.gps && gpsLink(cadre.gps)
+        ? ' <a href="' + gpsLink(cadre.gps) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;font-weight:800;color:' + (dark ? '#7dd3fc' : '#1d4ed8') + ';">🧭</a>'
+        : '';
+      var call = cadre.phone
+        ? ' <a href="tel:' + esc(cadre.phone) + '" style="text-decoration:none;font-weight:800;color:' + (dark ? '#4ade80' : '#15803d') + ';">📞</a>'
+        : '';
+      return '<div style="color:' + ink + ';font-size:13px;padding:3px 0;border-bottom:1px solid ' + rule + ';">' +
+          '<span style="font-weight:800;">' + cadre.coopIcon + ' ' + esc(cadre.role || 'Cán bộ') + '</span>' +
+          (cadre.name ? ' · ' + esc(cadre.name) : '') +
+          (cadre.phoneText ? ' · ' + esc(cadre.phoneText) + call : '') +
+          route +
+          (cadre.gps ? '<div style="color:' + muted + ';font-size:11px;font-family:monospace;">🏠 ' + esc(cadre.gps) + '</div>' : '') +
+        '</div>';
+    }).join('');
+  }
+
+  // Lưu xong thì sửa luôn cache trên máy để lần mở sau thấy dữ liệu mới, không chờ tải lại.
+  function updateApLocal(record, fields) {
+    if (!record || !fields) return false;
+    var changed = false;
+    var cacheKeysByTab = { ap_new: ['ap_new', 'apNew'], ap_old: ['ap_old', 'apOld'] };
+    AP_CACHE_KEYS.forEach(function (cacheKey) {
+      var parsed = null;
+      try { parsed = JSON.parse(localStorage.getItem(cacheKey) || 'null'); } catch (e) { return; }
+      if (!parsed) return;
+      var touched = false;
+      Object.keys(cacheKeysByTab).forEach(function (tabName) {
+        var list = parsed[cacheKeysByTab[tabName][0]] || parsed[cacheKeysByTab[tabName][1]];
+        if (!Array.isArray(list)) return;
+        list.forEach(function (row) {
+          if (!row || typeof row !== 'object') return;
+          var byRow = tabName === record.tabName && record.rowIndex && Number(row.rowIndex) === Number(record.rowIndex);
+          var byName = String(row.ap || '').trim() === String(record.ap || '').trim() &&
+            String(row.xaphuong || '').trim() === String(record.xaphuong || '').trim();
+          if (!byRow && !byName) return;
+          Object.keys(fields).forEach(function (name) { row[name] = fields[name]; });
+          touched = true;
+          changed = true;
+        });
+      });
+      if (touched) {
+        try { localStorage.setItem(cacheKey, JSON.stringify(parsed)); } catch (e) {}
+      }
+    });
+    return changed;
+  }
+
+  window.F88Ap = {
+    CACHE_KEYS: AP_CACHE_KEYS,
+    PRESET_ROLES: CAN_BO_PRESET_ROLES,
+    placeKey: placeKey,
+    readRecords: readRecords,
+    findAp: findAp,
+    updateApLocal: updateApLocal,
+    cadres: cadres,
+    coopState: coopState,
+    dacDiemList: dacDiemList,
+    dacDiemTone: dacDiemTone,
+    dacDiemHtml: dacDiemHtml,
+    cadresHtml: cadresHtml,
+    gpsLink: gpsLink,
+    isCoordText: isCoordText
   };
 })();
 
@@ -961,24 +1292,47 @@
     return PHOTO_PREFIX + getKey(customer, rowIndex);
   }
 
+  function normalizePhoto(raw) {
+    if (typeof raw === 'string') return raw ? { u: raw, role: '' } : null;
+    if (raw && typeof raw === 'object' && typeof raw.u === 'string' && raw.u) {
+      return { u: raw.u, role: (raw.role === 'avatar' || raw.role === 'relative') ? raw.role : '' };
+    }
+    return null;
+  }
+
+  // Ảnh đại diện luôn đứng đầu danh sách nên mọi thẻ ảnh cũ đều hiển thị đúng ảnh anh chọn.
+  function orderPhotos(list) {
+    var head = [];
+    var tail = [];
+    list.forEach(function (item) {
+      if (item.role === 'avatar' && !head.length) head.push(item); else tail.push(item);
+    });
+    return head.concat(tail);
+  }
+
   function parseList(raw) {
     if (!raw) return [];
     var text = String(raw).trim();
     if (!text) return [];
+    var items = null;
     if (text.charAt(0) === '[') {
-      try {
-        var arr = JSON.parse(text);
-        return Array.isArray(arr) ? arr.filter(function (item) { return typeof item === 'string' && item; }) : [];
-      } catch (e) { return []; }
-    }
-    if (text.charAt(0) === '{') {
+      try { items = JSON.parse(text); } catch (e) { items = null; }
+      if (!Array.isArray(items)) items = [];
+    } else if (text.charAt(0) === '{') {
       try {
         var obj = JSON.parse(text);
-        return obj && Array.isArray(obj.items) ? obj.items.filter(function (item) { return typeof item === 'string' && item; }) : [];
-      } catch (e) { return []; }
+        items = obj && Array.isArray(obj.items) ? obj.items : [];
+      } catch (e) { items = []; }
+    } else {
+      // Dữ liệu cũ lưu 1 ảnh dạng data URL trực tiếp.
+      items = [text];
     }
-    // Dữ liệu cũ lưu 1 ảnh dạng data URL trực tiếp.
-    return [text];
+    var list = [];
+    for (var i = 0; i < items.length; i += 1) {
+      var photo = normalizePhoto(items[i]);
+      if (photo) list.push(photo);
+    }
+    return orderPhotos(list);
   }
 
   function readList(customer, rowIndex) {
@@ -990,27 +1344,69 @@
       var key = storageKey(customer, rowIndex);
       if (!list || !list.length) {
         localStorage.removeItem(key);
+        emitPhotosChange();
         return true;
       }
       localStorage.setItem(key, JSON.stringify(list));
+      emitPhotosChange();
       return true;
     } catch (e) {
       return false;
     }
   }
 
+  // Bảng ảnh hỏi dân nghe sự kiện này để vẽ lại ngay khi anh đổi ⭐ 🧑 trong album.
+  function emitPhotosChange() {
+    try {
+      if (typeof CustomEvent !== 'function' || !document.addEventListener) return;
+      document.dispatchEvent(new CustomEvent('f88:photos'));
+    } catch (e) {}
+  }
+
   function get(customer, rowIndex) {
-    return readList(customer, rowIndex)[0] || '';
+    var first = readList(customer, rowIndex)[0];
+    return (first && first.u) || '';
   }
 
   function getAll(customer, rowIndex) {
-    return readList(customer, rowIndex);
+    return readList(customer, rowIndex).map(function (item) { return item.u; });
+  }
+
+  function getAllDetailed(customer, rowIndex) {
+    return readList(customer, rowIndex).map(function (item, i) {
+      return { url: item.u, role: item.role, index: i };
+    });
+  }
+
+  // Ảnh nào để đưa dân xem: avatar = mặt khách, relative = người thân hỏi dồn khi không gặp khách.
+  function photoRoles(customer, rowIndex) {
+    var list = readList(customer, rowIndex);
+    var out = { total: list.length, hasPhoto: !!list.length, avatar: '', avatarIndex: -1, isAvatarPicked: false, relative: '', relativeIndex: -1 };
+    list.forEach(function (item, i) {
+      if (out.avatarIndex < 0 && item.role === 'avatar') { out.avatarIndex = i; out.avatar = item.u; out.isAvatarPicked = true; }
+      if (out.relativeIndex < 0 && item.role === 'relative') { out.relativeIndex = i; out.relative = item.u; }
+    });
+    if (out.avatarIndex < 0 && list.length) { out.avatarIndex = 0; out.avatar = list[0].u; }
+    return out;
+  }
+
+  function setRole(customer, rowIndex, index, role) {
+    var list = readList(customer, rowIndex);
+    var idx = Math.floor(Number(index));
+    if (!isFinite(idx) || idx < 0 || idx >= list.length) return false;
+    var want = (role === 'avatar' || role === 'relative') ? role : '';
+    // Chỉ 1 ảnh đại diện; ảnh người thân có thể nhiều tấm.
+    list.forEach(function (item, i) {
+      if (i === idx) { item.role = want; return; }
+      if (want === 'avatar' && item.role === 'avatar') item.role = '';
+    });
+    return writeList(customer, rowIndex, orderPhotos(list));
   }
 
   // Ghi đè 1 ảnh duy nhất (giữ tương thích thao tác cũ).
   function save(customer, rowIndex, dataUrl) {
     if (!dataUrl) return false;
-    return writeList(customer, rowIndex, [dataUrl]);
+    return writeList(customer, rowIndex, [{ u: dataUrl, role: '' }]);
   }
 
   function addMany(customer, rowIndex, dataUrls) {
@@ -1021,7 +1417,7 @@
     urls.forEach(function (url) {
       if (!url || typeof url !== 'string') return;
       if (list.length >= MAX_PHOTOS) { skipped += 1; return; }
-      list.push(url);
+      list.push({ u: url, role: '' });
     });
     var added = list.length - before;
     if (!added) {
@@ -1084,70 +1480,988 @@
     next();
   }
 
+  var ROLE_LABELS = { avatar: '⭐ Ảnh đại diện', relative: '🧑 Ảnh người thân' };
+
+  function esc(value) {
+    return String(value == null ? '' : value)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
   function openModal(customer, rowIndex, startIndex) {
     var list = readList(customer, rowIndex);
     if (!list.length) return false;
     var old = document.getElementById('f88PhotoModal');
     if (old) old.remove();
-    var current = Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0));
-    var multiple = list.length > 1;
+    var title = String(field(customer, ['Ten_khach_hang', 'ten_khach_hang']) || 'Khách hàng');
+    var currentUrl = list[Math.max(0, Math.min(list.length - 1, Number(startIndex) || 0))].u;
     var overlay = document.createElement('div');
     overlay.id = 'f88PhotoModal';
     overlay.style.cssText = 'position:fixed;inset:0;z-index:2000;background:rgba(0,0,0,.78);display:flex;align-items:center;justify-content:center;padding:14px;';
-    var thumbsHtml = multiple
-      ? '<div id="f88PhotoThumbs" style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:8px;max-height:88px;overflow-y:auto;">' +
-          list.map(function (url, i) {
-            return '<img data-photo-idx="' + i + '" src="' + url + '" alt="Ảnh ' + (i + 1) + '" style="width:46px;height:46px;object-fit:cover;border-radius:6px;border:2px solid transparent;cursor:pointer;opacity:.75;" />';
-          }).join('') +
-        '</div>'
-      : '';
     overlay.innerHTML =
-      '<div id="f88PhotoModalBox" style="max-width:min(94vw,720px);max-height:92vh;background:#0f172a;border-radius:12px;padding:10px;position:relative;">' +
+      '<div id="f88PhotoModalBox" style="max-width:min(94vw,720px);max-height:94vh;overflow-y:auto;background:#0f172a;border-radius:12px;padding:10px;position:relative;">' +
         '<button type="button" id="f88PhotoModalClose" style="position:absolute;top:6px;right:8px;z-index:3;border:0;border-radius:999px;width:32px;height:32px;font-weight:800;background:#fff;">✕</button>' +
-        (multiple ? '<button type="button" id="f88PhotoPrev" style="position:absolute;left:6px;top:50%;transform:translateY(-50%);z-index:3;border:0;border-radius:999px;width:34px;height:34px;font-weight:800;font-size:20px;background:rgba(255,255,255,.9);">‹</button>' : '') +
-        (multiple ? '<button type="button" id="f88PhotoNext" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);z-index:3;border:0;border-radius:999px;width:34px;height:34px;font-weight:800;font-size:20px;background:rgba(255,255,255,.9);">›</button>' : '') +
-        '<img id="f88PhotoModalImg" src="' + list[current] + '" alt="Ảnh khách" style="display:block;max-width:100%;max-height:74vh;border-radius:8px;object-fit:contain;" />' +
-        '<div id="f88PhotoCounter" style="color:#e2e8f0;font-size:12px;font-weight:700;text-align:center;margin-top:4px;">' + (current + 1) + ' / ' + list.length + '</div>' +
-        thumbsHtml +
+        '<div style="color:#e2e8f0;font-size:13px;font-weight:700;text-align:center;padding:0 34px;">' + esc(title) + '</div>' +
+        '<button type="button" id="f88PhotoPrev" style="position:absolute;left:6px;top:46%;transform:translateY(-50%);z-index:3;border:0;border-radius:999px;width:34px;height:34px;font-weight:800;font-size:20px;background:rgba(255,255,255,.9);">‹</button>' +
+        '<button type="button" id="f88PhotoNext" style="position:absolute;right:6px;top:46%;transform:translateY(-50%);z-index:3;border:0;border-radius:999px;width:34px;height:34px;font-weight:800;font-size:20px;background:rgba(255,255,255,.9);">›</button>' +
+        '<img id="f88PhotoModalImg" src="' + currentUrl + '" alt="Ảnh khách" style="display:block;max-width:100%;max-height:62vh;margin-top:4px;border-radius:8px;object-fit:contain;" />' +
+        '<div id="f88PhotoCounter" style="color:#e2e8f0;font-size:12px;font-weight:700;text-align:center;margin-top:4px;"></div>' +
+        '<div id="f88PhotoRoles" style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:8px;"></div>' +
+        '<div id="f88PhotoThumbs" style="display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:8px;max-height:96px;overflow-y:auto;"></div>' +
+        '<div style="text-align:center;margin-top:8px;">' +
+          '<label style="display:inline-block;background:#1d4ed8;color:#fff;border-radius:8px;padding:7px 14px;font-size:13px;font-weight:700;cursor:pointer;">📷 Thêm ảnh<input type="file" accept="image/*" multiple id="f88PhotoAdd" style="display:none;" /></label>' +
+        '</div>' +
       '</div>';
 
+    function currentIndex() {
+      for (var i = 0; i < list.length; i += 1) { if (list[i].u === currentUrl) return i; }
+      return 0;
+    }
     function renderPhoto() {
+      list = readList(customer, rowIndex);
+      if (!list.length) { closeModal(); return; }
+      var idx = currentIndex();
+      if (!list[idx] || list[idx].u !== currentUrl) { idx = 0; currentUrl = list[0].u; }
       var img = overlay.querySelector('#f88PhotoModalImg');
       var counter = overlay.querySelector('#f88PhotoCounter');
-      if (img) img.src = list[current];
-      if (counter) counter.textContent = (current + 1) + ' / ' + list.length;
-      var thumbs = overlay.querySelectorAll('[data-photo-idx]');
-      Array.prototype.forEach.call(thumbs, function (th) {
-        var active = Number(th.getAttribute('data-photo-idx')) === current;
-        th.style.borderColor = active ? '#38bdf8' : 'transparent';
-        th.style.opacity = active ? '1' : '.75';
-      });
+      var thumbs = overlay.querySelector('#f88PhotoThumbs');
+      var roles = overlay.querySelector('#f88PhotoRoles');
+      if (img) img.src = list[idx].u;
+      if (counter) counter.textContent = (idx + 1) + ' / ' + list.length + ' · ' + (list[idx].role ? ROLE_LABELS[list[idx].role] : 'chưa chọn vai trò');
+      if (thumbs) {
+        thumbs.innerHTML = list.map(function (item, i) {
+          var ring = item.role === 'avatar' ? '#fbbf24' : (item.role === 'relative' ? '#a855f7' : (i === idx ? '#38bdf8' : 'transparent'));
+          return '<img data-photo-at="' + i + '" src="' + item.u + '" alt="Ảnh ' + (i + 1) + '" title="' + esc(item.role ? ROLE_LABELS[item.role] : 'Ảnh thường') + '"' +
+            ' style="width:46px;height:46px;object-fit:cover;border-radius:6px;border:2px solid ' + ring + ';cursor:pointer;opacity:' + (i === idx ? '1' : '.78') + ';" />';
+        }).join('');
+      }
+      if (roles) {
+        var role = list[idx].role;
+        roles.innerHTML =
+          '<button type="button" data-role="avatar" style="border:1px solid #fbbf24;background:' + (role === 'avatar' ? '#fbbf24' : 'transparent') + ';color:' + (role === 'avatar' ? '#1f2937' : '#fbbf24') + ';border-radius:8px;padding:6px 10px;font-size:13px;font-weight:700;">⭐ Ảnh đại diện</button>' +
+          '<button type="button" data-role="relative" style="border:1px solid #a855f7;background:' + (role === 'relative' ? '#a855f7' : 'transparent') + ';color:' + (role === 'relative' ? '#fff' : '#d8b4fe') + ';border-radius:8px;padding:6px 10px;font-size:13px;font-weight:700;">🧑 Ảnh người thân</button>' +
+          (role ? '<button type="button" data-role="" style="border:1px solid #475569;background:transparent;color:#cbd5e1;border-radius:8px;padding:6px 10px;font-size:13px;font-weight:700;">✕ Bỏ chọn</button>' : '');
+      }
+    }
+    function step(delta) {
+      if (list.length < 2) return;
+      var idx = (currentIndex() + delta + list.length) % list.length;
+      currentUrl = list[idx].u;
+      renderPhoto();
     }
     function closeModal() {
       document.removeEventListener('keydown', onKeyDown);
       overlay.remove();
     }
     function onKeyDown(ev) {
-      if (!multiple) return;
-      if (ev.key === 'ArrowLeft') { current = (current - 1 + list.length) % list.length; renderPhoto(); }
-      else if (ev.key === 'ArrowRight') { current = (current + 1) % list.length; renderPhoto(); }
-      else if (ev.key === 'Escape') closeModal();
+      if (ev.key === 'ArrowLeft') { step(-1); return; }
+      if (ev.key === 'ArrowRight') { step(1); return; }
+      if (ev.key === 'Escape') closeModal();
     }
     overlay.addEventListener('click', function (event) {
       if (event.target === overlay || event.target.id === 'f88PhotoModalClose') { closeModal(); return; }
-      var prevBtn = event.target.closest ? event.target.closest('#f88PhotoPrev') : null;
-      if (prevBtn && multiple) { current = (current - 1 + list.length) % list.length; renderPhoto(); return; }
-      var nextBtn = event.target.closest ? event.target.closest('#f88PhotoNext') : null;
-      if (nextBtn && multiple) { current = (current + 1) % list.length; renderPhoto(); return; }
-      var thumb = event.target.closest ? event.target.closest('[data-photo-idx]') : null;
-      if (thumb) {
-        current = Number(thumb.getAttribute('data-photo-idx')) || 0;
+      if (event.target.id === 'f88PhotoPrev') { step(-1); return; }
+      if (event.target.id === 'f88PhotoNext') { step(1); return; }
+      var roleBtn = event.target.closest ? event.target.closest('[data-role]') : null;
+      if (roleBtn) {
+        setRole(customer, rowIndex, currentIndex(), roleBtn.getAttribute('data-role') || '');
+        var after = readList(customer, rowIndex);
+        currentUrl = after[currentIndex()] ? after[currentIndex()].u : currentUrl;
         renderPhoto();
+        return;
+      }
+      var thumb = event.target.closest ? event.target.closest('[data-photo-at]') : null;
+      if (thumb) {
+        var at = Math.floor(Number(thumb.getAttribute('data-photo-at')));
+        if (list[at]) { currentUrl = list[at].u; renderPhoto(); }
       }
     });
+    var addInput = overlay.querySelector('#f88PhotoAdd');
+    if (addInput) {
+      addInput.addEventListener('change', function (event) {
+        var files = event.target && event.target.files;
+        compressFiles(files, function (urls) {
+          if (!urls.length) { renderPhoto(); return; }
+          var res = addMany(customer, rowIndex, urls);
+          if (res && res.added) {
+            var fresh = readList(customer, rowIndex);
+            currentUrl = fresh[Math.max(0, fresh.length - res.added)].u;
+          }
+          renderPhoto();
+        });
+      });
+    }
     document.addEventListener('keydown', onKeyDown);
     document.body.appendChild(overlay);
     renderPhoto();
+    return true;
+  }
+
+  var FOUND_TIM_NHA = ['Có người biết', 'Gặp người thân', 'Gặp khách hàng'];
+
+  function askStatus(customer) {
+    var value = String(field(customer, ['Trang_thai_tim_nha', 'trang_thai_tim_nha']) || '').trim();
+    if (value === 'Gặp khách hàng') return { key: 'met', icon: '🚪', label: 'Đã gặp khách', found: true };
+    if (FOUND_TIM_NHA.indexOf(value) >= 0) return { key: 'known', icon: '🗣', label: value, found: true };
+    if (value === 'Đã tới Ấp') return { key: 'ap', icon: '🏘', label: 'Mới tới ấp', found: false };
+    if (value === 'Bỏ địa phương') return { key: 'gone', icon: '🚫', label: 'Bỏ địa phương', found: false };
+    return { key: 'none', icon: '❔', label: 'Chưa tìm', found: false };
+  }
+
+  function boardItems(customers) {
+    var rows = Array.isArray(customers) ? customers : [];
+    var priority = window.F88Priority;
+    var items = [];
+    rows.forEach(function (customer) {
+      if (!customer) return;
+      var hd = String(field(customer, ['Trang_thai_hd', 'trang_thai_hd']) || '').trim();
+      if (hd === 'Đã tất toán') return;
+      var name = String(field(customer, ['Ten_khach_hang', 'ten_khach_hang']) || 'Khách hàng').trim();
+      var phone = String(field(customer, ['sdt', 'SDT', 'So_dien_thoai']) || '').trim();
+      var roles = photoRoles(customer, customer.rowIndex || customer['rowIndex']);
+      var status = askStatus(customer);
+      var ward = priority && priority.wardOf ? priority.wardOf(customer) : { label: '', fullLabel: '', key: '' };
+      var rowIndex = customer.rowIndex || customer['rowIndex'] || 0;
+      items.push({
+        customer: customer,
+        rowIndex: rowIndex,
+        key: getKey(customer, rowIndex),
+        name: name,
+        phone: phone,
+        status: status,
+        ward: ward,
+        photo: roles.avatar,
+        hasPhoto: roles.hasPhoto,
+        isAvatarPicked: roles.isAvatarPicked,
+        relative: roles.relative,
+        relativeIndex: roles.relativeIndex,
+        relativeCount: relativesOf(customer, customer.rowIndex || customer['rowIndex']).length,
+        photoCount: roles.total,
+        sortKey: (status.found ? 2 : 0) + (roles.hasPhoto ? 0 : 1)
+      });
+    });
+    // Chưa tìm ra nhà + đã có ảnh lên đầu vì đó là khách cầm ảnh đi hỏi được ngay.
+    items.sort(function (a, b) {
+      if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
+      return a.name.localeCompare(b.name, 'vi');
+    });
+    return items;
+  }
+
+  var ASK_FILTERS = [
+    { key: 'all', label: 'Tất cả' },
+    { key: 'unfound', label: '❔ Chưa tìm ra nhà' },
+    { key: 'noPhoto', label: '📷 Chưa có ảnh' },
+    { key: 'relative', label: '🧑 Có ảnh người thân' }
+  ];
+  var ASK_VIEW_KEY = 'f88_ask_view_v1';
+
+  function askFilterHit(chipKey, item) {
+    if (chipKey === 'unfound') return !item.status.found;
+    if (chipKey === 'noPhoto') return !item.hasPhoto;
+    if (chipKey === 'relative') return !!item.relative;
+    return true;
+  }
+
+  // Ảnh người thân = mấy tấm anh check 🧑, đưa ra hỏi dân khi không gặp được khách.
+  function relativesOf(customer, rowIndex) {
+    return getAllDetailed(customer, rowIndex).filter(function (p) { return p.role === 'relative'; });
+  }
+
+  function relativeNoteKey(customer, rowIndex) {
+    return 'f88_relative_note_' + getKey(customer, rowIndex);
+  }
+
+  function getRelativeNote(customer, rowIndex) {
+    try { return String(localStorage.getItem(relativeNoteKey(customer, rowIndex)) || ''); } catch (e) { return ''; }
+  }
+
+  function setRelativeNote(customer, rowIndex, value) {
+    try {
+      var key = relativeNoteKey(customer, rowIndex);
+      var text = String(value || '');
+      if (text) localStorage.setItem(key, text); else localStorage.removeItem(key);
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function relativeInfo(customer, rowIndex) {
+    return {
+      name: String(field(customer, ['Nguoi_lien_he', 'nguoi_lien_he']) || '').trim(),
+      phone: String(field(customer, ['dalienhe_phone', 'Da_lien_he_phone']) || '').trim(),
+      note: getRelativeNote(customer, rowIndex),
+      photos: relativesOf(customer, rowIndex)
+    };
+  }
+
+  function foldNameText(value) {
+    var shared = window.F88Priority;
+    if (shared && shared.foldText) return shared.foldText(value);
+    return String(value || '').toLowerCase();
+  }
+
+  // 🧑 Bảng thông tin người thân: ảnh đã đánh dấu + người liên hệ + SĐT + ghi chú máy này.
+  function openRelativePanel(item) {
+    var stale = document.getElementById('f88AskRelative');
+    if (stale) stale.remove();
+    var info = relativeInfo(item.customer, item.rowIndex);
+    var tel = String(info.phone || '').replace(/[^\d+]/g, '');
+    var photosHtml = info.photos.length
+      ? info.photos.map(function (photo) {
+          return '<img data-rel-at="' + photo.index + '" src="' + photo.url + '" alt="Ảnh người thân" style="width:100%;max-height:46vh;object-fit:contain;background:#111827;border-radius:12px;border:1px solid #a855f7;display:block;" />';
+        }).join('<div style="height:8px;"></div>')
+      : '<div style="color:#94a3b8;font-size:13px;background:#111827;border:1px solid #334155;border-radius:12px;padding:10px;">Chưa có ảnh nào được check 🧑. Mở album, chọn tấm chụp người thân rồi bấm 🧑.</div>';
+
+    var panel = document.createElement('div');
+    panel.id = 'f88AskRelative';
+    trackSubPanel('f88AskRelative');
+    panel.style.cssText = 'position:fixed;inset:0;z-index:1995;background:rgba(2,6,23,.97);overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px;';
+    panel.innerHTML =
+      '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<div style="flex:1;min-width:0;color:#f1f5f9;font-size:15px;font-weight:800;">🧑 Người thân · ' + esc(item.name) + '</div>' +
+        '<button type="button" id="f88AskRelClose" style="border:0;border-radius:999px;width:34px;height:34px;font-weight:800;background:#334155;color:#fff;">✕</button>' +
+      '</div>' +
+      '<div style="margin-top:10px;background:#111827;border:1px solid #334155;border-radius:12px;padding:10px;font-size:14px;color:#e2e8f0;">' +
+        '<div style="display:flex;justify-content:space-between;gap:10px;"><span style="color:#94a3b8;font-weight:700;">Người liên hệ</span><span style="font-weight:700;text-align:right;">' + esc(info.name || 'chưa có') + '</span></div>' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:6px;"><span style="color:#94a3b8;font-weight:700;">SĐT</span>' +
+          (tel ? '<a href="tel:' + esc(tel) + '" style="color:#4ade80;font-weight:800;text-decoration:none;">' + esc(info.phone) + ' 📞</a>' : '<span style="color:#64748b;">chưa có</span>') +
+        '</div>' +
+      '</div>' +
+      '<div style="color:#94a3b8;font-size:11.5px;font-weight:800;margin:12px 0 6px;">ẢNH NGƯỜI THÂN · ' + info.photos.length + '</div>' +
+      photosHtml +
+      '<div style="margin-top:12px;color:#94a3b8;font-size:11.5px;font-weight:800;">GHI CHÚ NGƯỜI THÂN (chỉ máy này)</div>' +
+      '<textarea id="f88AskRelNote" rows="3" placeholder="Ví dụ: con trai, hay ở nhà buổi tối, hỏi thêm ông hàng xóm số 12" style="width:100%;box-sizing:border-box;margin-top:4px;background:#111827;color:#e5e7eb;border:1px solid #334155;border-radius:10px;padding:9px 10px;font-size:14px;"></textarea>' +
+      '<div style="margin-top:10px;"><button type="button" id="f88AskRelAlbum" style="border:1px solid #334155;background:transparent;color:#e2e8f0;border-radius:10px;padding:9px 12px;font-size:13px;font-weight:700;">📷 Mở album · ' + (item.photoCount || 0) + ' ảnh</button></div>';
+
+    var noteBox = panel.querySelector('#f88AskRelNote');
+    if (noteBox) noteBox.value = info.note;
+
+    panel.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target || target.id === 'f88AskRelClose' || target === panel) { panel.remove(); return; }
+      var photo = target.closest ? target.closest('[data-rel-at]') : null;
+      if (photo) { openModal(item.customer, item.rowIndex, Number(photo.getAttribute('data-rel-at')) || 0); return; }
+      if (target.id === 'f88AskRelAlbum') openModal(item.customer, item.rowIndex, 0);
+    });
+
+    var noteTimer = null;
+    if (noteBox) {
+      noteBox.addEventListener('input', function (event) {
+        var value = (event.target && event.target.value) || '';
+        if (noteTimer) clearTimeout(noteTimer);
+        noteTimer = setTimeout(function () { setRelativeNote(item.customer, item.rowIndex, value); }, 400);
+      });
+    }
+
+    document.body.appendChild(panel);
+    return true;
+  }
+
+  var ASK_ROSTER_KEY = 'f88_ask_roster_v1';
+  var SUB_PANEL_IDS = ['f88AskRelative', 'f88ApInfo', 'f88ApGps', 'f88AskAdd', 'f88AskRoster'];
+  var subPanelOrder = [];
+
+  function closeSubPanels() {
+    subPanelOrder = [];
+    SUB_PANEL_IDS.forEach(function (id) {
+      var node = document.getElementById(id);
+      if (node) node.remove();
+    });
+  }
+
+  // Escape phải đóng bảng mở sau cùng, không đóng theo thứ tự khai báo.
+  function trackSubPanel(id) {
+    subPanelOrder = subPanelOrder.filter(function (value) { return value !== id; });
+    subPanelOrder.push(id);
+  }
+
+  function rosterPeriod(opts) {
+    var value = String((opts && opts.period) || '').trim();
+    if (value) return value;
+    try {
+      if (window.appState && window.appState.selectedMonth) return String(window.appState.selectedMonth);
+      if (window.mapState && window.mapState.selectedMonth) return String(window.mapState.selectedMonth);
+    } catch (e) {}
+    return 'ky';
+  }
+
+  function identityOf(customer) {
+    return {
+      k: getKey(customer, customer && customer.rowIndex),
+      n: String(field(customer, ['Ten_khach_hang', 'ten_khach_hang']) || 'Khách hàng').trim(),
+      hd: String(field(customer, ['so_hd']) || '').trim(),
+      cif: String(field(customer, ['CIF_CODE', 'CIF']) || '').trim()
+    };
+  }
+
+  // Khách thêm tay vẫn tra được ảnh vì khoá ảnh suy lại đúng như cũ từ HĐ/CIF/tên.
+  function rowFromIdentity(entry) {
+    return {
+      so_hd: entry.hd || '',
+      CIF_CODE: entry.cif || '',
+      Ten_khach_hang: entry.n || '',
+      sdt: entry.phone || '',
+      rowIndex: 0,
+      tuDanhSachAp: true
+    };
+  }
+
+  function readRosterStore() {
+    try {
+      var parsed = JSON.parse(localStorage.getItem(ASK_ROSTER_KEY) || '{}');
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (e) { return {}; }
+  }
+
+  function rosterSlot(period, wardKey) {
+    return String(period || 'ky') + '@' + String(wardKey || 'ap');
+  }
+
+  function readRoster(period, wardKey) {
+    var slot = readRosterStore()[rosterSlot(period, wardKey)];
+    return {
+      hidden: (slot && Array.isArray(slot.hidden)) ? slot.hidden : [],
+      added: (slot && Array.isArray(slot.added)) ? slot.added : []
+    };
+  }
+
+  function writeRoster(period, wardKey, roster) {
+    try {
+      var store = readRosterStore();
+      store[rosterSlot(period, wardKey)] = { hidden: roster.hidden || [], added: roster.added || [] };
+      localStorage.setItem(ASK_ROSTER_KEY, JSON.stringify(store));
+      return true;
+    } catch (e) { return false; }
+  }
+
+  function coordText(value) {
+    var nums = String(value || '').match(/-?\d{1,3}\.\d{2,}/g) || [];
+    return nums.length >= 2 ? nums[0] + ', ' + nums[1] : '';
+  }
+
+  function openPanelShell(id, titleHtml, bodyHtml) {
+    var stale = document.getElementById(id);
+    if (stale) stale.remove();
+    var panel = document.createElement('div');
+    panel.id = id;
+    panel.style.cssText = 'position:fixed;inset:0;z-index:1996;background:rgba(2,6,23,.97);overflow-y:auto;-webkit-overflow-scrolling:touch;padding:12px;';
+    panel.innerHTML =
+      '<div style="display:flex;align-items:center;gap:8px;">' +
+        '<div style="flex:1;min-width:0;color:#f1f5f9;font-size:15px;font-weight:800;">' + titleHtml + '</div>' +
+        '<button type="button" id="' + id + 'Close" style="border:0;border-radius:999px;width:34px;height:34px;font-weight:800;background:#334155;color:#fff;">✕</button>' +
+      '</div>' +
+      '<div style="margin-top:10px;">' + bodyHtml + '</div>';
+    panel.addEventListener('click', function (event) {
+      var target = event.target;
+      if (target && (target.id === id + 'Close' || target === panel)) panel.remove();
+    });
+    document.body.appendChild(panel);
+    trackSubPanel(id);
+    return panel;
+  }
+
+  // 🧾 Hồ sơ ấp: ấp trước sáp nhập, đặc điểm, cán bộ (SĐT gọi ngay, GPS nhà chỉ đường).
+  function openApInfoPanel(record, hooks) {
+    var apLib = window.F88Ap;
+    var info = record || {};
+    var gps = String(info.gps || '').trim();
+    var route = apLib && gps ? apLib.gpsLink(gps) : '';
+    var cadreCount = apLib ? apLib.cadres(info.can_bo).length : 0;
+    var body =
+      '<div style="background:#111827;border:1px solid #334155;border-radius:12px;padding:10px;color:#e2e8f0;font-size:13.5px;">' +
+        '<div style="display:flex;justify-content:space-between;gap:10px;"><span style="color:#94a3b8;font-weight:700;">Ấp</span><span style="font-weight:800;text-align:right;">' + esc(info.ap || '—') + '</span></div>' +
+        '<div style="display:flex;justify-content:space-between;gap:10px;margin-top:5px;"><span style="color:#94a3b8;font-weight:700;">Xã • huyện • tỉnh</span><span style="text-align:right;font-size:12.5px;">' + esc(([info.xaphuong, info.quanhuyen, info.tinhtp].filter(Boolean).join(' • ') || '—')) + '</span></div>' +
+        (info.ten_cu ? '<div style="margin-top:6px;color:#fbbf24;font-weight:800;">🔁 Trước sáp nhập: ' + esc(info.ten_cu) + '</div>' : '<div style="margin-top:6px;color:#64748b;font-size:12.5px;">Chưa ghi ấp trước sáp nhập.</div>') +
+        '<div style="margin-top:6px;font-family:monospace;font-size:12.5px;color:' + (gps ? '#4ade80' : '#fca5a5') + ';">📍 ' + esc(gps || 'chưa có GPS ấp') +
+          (route ? ' <a href="' + route + '" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;font-weight:800;text-decoration:none;">🧭 đi tới</a>' : '') + '</div>' +
+      '</div>' +
+      '<div style="margin-top:12px;color:#94a3b8;font-size:11.5px;font-weight:800;">ĐẶC ĐIỂM ẤP</div>' +
+      (info.dac_diem && apLib
+        ? '<div style="margin-top:6px;">' + apLib.dacDiemHtml(info.dac_diem, { dark: true }) + '</div>'
+        : '<div style="color:#64748b;font-size:12.5px;">Chưa ghi: ấp kinh doanh, ấp rộng, buôn xong bỏ đi, khó tìm người, dễ kiếm nhà…</div>') +
+      '<div style="margin-top:12px;color:#94a3b8;font-size:11.5px;font-weight:800;">CÁN BỘ ẤP · ' + cadreCount + '</div>' +
+      (cadreCount && apLib
+        ? '<div style="margin-top:6px;">' + apLib.cadresHtml(info, { dark: true }) + '</div>'
+        : '<div style="color:#64748b;font-size:12.5px;">Mỗi dòng một cán bộ: <span style="font-family:monospace;">Trưởng ấp | Tên | SĐT | GPS nhà | Có hợp tác</span></div>') +
+      (info.ghi_chu ? '<div style="margin-top:12px;color:#94a3b8;font-size:11.5px;font-weight:800;">GHI CHÚ ẤP</div><div style="color:#e2e8f0;font-size:13px;margin-top:4px;">' + esc(info.ghi_chu) + '</div>' : '') +
+      '<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap;">' +
+        '<button type="button" id="f88ApInfoGps" style="border:1px solid #334155;background:#1e293b;color:#e2e8f0;border-radius:10px;padding:9px 12px;font-size:13px;font-weight:700;">📍 GPS ấp</button>' +
+        '<a href="ap.html" target="_blank" rel="noopener noreferrer" style="border:1px solid #334155;border-radius:10px;padding:9px 12px;font-size:13px;font-weight:700;color:#7dd3fc;text-decoration:none;background:transparent;">✏️ Sửa hồ sơ</a>' +
+      '</div>' +
+      '<div id="f88ApInfoNote" style="margin-top:8px;color:#94a3b8;font-size:12px;"></div>';
+    var panel = openPanelShell('f88ApInfo', '🧾 Hồ sơ ấp · ' + esc(info.ap || ''), body);
+    var gpsBtn = panel.querySelector('#f88ApInfoGps');
+    if (gpsBtn) {
+      gpsBtn.addEventListener('click', function () {
+        openApGpsPanel(record, hooks);
+      });
+    }
+    return true;
+  }
+
+  function openApGpsPanel(record, hooks) {
+    var info = record || {};
+    var current = String(info.gps || '').trim();
+    var body =
+      '<div style="color:#94a3b8;font-size:12.5px;font-weight:700;">GPS ấp ' + esc(info.ap || '') + (info.rowIndex ? ' · dòng ' + Number(info.rowIndex) : '') + '</div>' +
+      '<input id="f88ApGpsInput" type="text" inputmode="decimal" placeholder="10.031234, 105.771234" value="' + esc(current) + '" style="width:100%;box-sizing:border-box;margin-top:6px;background:#111827;color:#e5e7eb;border:1px solid #334155;border-radius:10px;padding:10px;font-size:15px;font-family:monospace;" />' +
+      '<div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">' +
+        '<button type="button" id="f88ApGpsHere" style="border:1px solid #334155;background:transparent;color:#e2e8f0;border-radius:10px;padding:9px 12px;font-size:13px;font-weight:700;">🛰️ Vị trí hiện tại</button>' +
+        '<button type="button" id="f88ApGpsSave" style="border:0;background:#1d4ed8;color:#fff;border-radius:10px;padding:9px 14px;font-size:13px;font-weight:800;">💾 Lưu GPS ấp</button>' +
+      '</div>' +
+      '<div id="f88ApGpsNote" style="margin-top:10px;color:#94a3b8;font-size:12.5px;">Đứng ở chợ/nhà trưởng ấp rồi bấm lưu là nhanh nhất.</div>';
+    var panel = openPanelShell('f88ApGps', '📍 GPS ấp', body);
+    var input = panel.querySelector('#f88ApGpsInput');
+    var note = panel.querySelector('#f88ApGpsNote');
+    var here = panel.querySelector('#f88ApGpsHere');
+    var save = panel.querySelector('#f88ApGpsSave');
+    if (here) {
+      here.addEventListener('click', function () {
+        if (!navigator.geolocation) { note.textContent = 'Trình duyệt không hỗ trợ định vị.'; return; }
+        note.textContent = 'Đang lấy vị trí…';
+        navigator.geolocation.getCurrentPosition(function (pos) {
+          var lat = Number(pos.coords.latitude).toFixed(6);
+          var lng = Number(pos.coords.longitude).toFixed(6);
+          if (input) input.value = lat + ', ' + lng;
+          note.textContent = 'Đã lấy vị trí — kiểm tra rồi bấm Lưu.';
+        }, function () {
+          note.textContent = 'Không lấy được vị trí (chưa bật GPS hoặc chưa cho quyền).';
+        }, { enableHighAccuracy: true });
+      });
+    }
+    function saveGps() {
+      var value = coordText(input ? input.value : '');
+      if (!value) { note.textContent = 'Cần tọa độ dạng "10.031234, 105.771234".'; return; }
+      if (!info.rowIndex || !info.tabName) {
+        note.textContent = 'Bảng này không xác định được dòng ấp trong sheet — sửa GPS ở trang Ấp.';
+        return;
+      }
+      note.textContent = 'Đang lưu GPS ấp…';
+      window.F88_API.post('updateApGps', { tabName: info.tabName, rowIndex: Number(info.rowIndex), gps: value }).then(function (res) {
+        if (res && res.success) {
+          if (window.F88Ap) window.F88Ap.updateApLocal(info, { gps: value, GPS: value });
+          note.textContent = 'Đã lưu GPS ấp ' + value;
+          if (hooks && hooks.onGpsSaved) hooks.onGpsSaved(value);
+        } else {
+          note.textContent = (res && res.message) || 'Lưu GPS thất bại — kiểm tra mạng.';
+        }
+      }).catch(function (error) {
+        note.textContent = 'Lỗi lưu: ' + ((error && error.message) || error);
+      });
+    }
+    if (save) save.addEventListener('click', saveGps);
+    return true;
+  }
+
+  var closeActiveAskBoard = null;
+
+  function openAskBoard(customers, options) {
+    var opts = options || {};
+    var rows = Array.isArray(customers) ? customers : [];
+    var items = boardItems(rows);
+    if (!items.length) return false;
+    // Bảng mở trước phải gỡ phím tắt của nó, không để listener cũ xen vào.
+    if (typeof closeActiveAskBoard === 'function') closeActiveAskBoard();
+    var stale = document.getElementById('f88AskBoard');
+    if (stale) stale.remove();
+    var wardLabel = opts.title || (items[0].ward && items[0].ward.fullLabel) || 'Danh sách khách';
+    var ward = items[0].ward || {};
+    var mode = 'swipe';
+    try { if (localStorage.getItem(ASK_VIEW_KEY) === 'grid') mode = 'grid'; } catch (e) {}
+
+    var period = rosterPeriod(opts);
+    var wardKey = opts.wardKey || ward.key || foldNameText(wardLabel).replace(/\s+/g, '');
+    var roster = readRoster(period, wardKey);
+    var addedRows = {};
+    var poolIndex = null;
+    var apRecord = window.F88Ap
+      ? window.F88Ap.findAp(opts.ap || ward.ap, ward.commune, wardKey)
+      : null;
+    items = mergeAdded(items);
+
+    var state = { filter: 'all', keyword: '', mode: mode, cursor: 0, list: [], swipeGuard: 0, first: true };
+    var anchorCustomer = opts.anchor || null;
+    var overlay = document.createElement('div');
+    overlay.id = 'f88AskBoard';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:1990;background:#0b1220;display:flex;flex-direction:column;padding:10px;';
+    overlay.innerHTML =
+      '<div style="flex:0 0 auto;">' +
+        '<div style="display:flex;align-items:center;gap:8px;">' +
+          '<div style="flex:1;min-width:0;color:#f1f5f9;font-size:15px;font-weight:800;">📷 Ảnh hỏi dân</div>' +
+          '<button type="button" id="f88AskView" style="border:1px solid #334155;background:transparent;color:#e2e8f0;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;"></button>' +
+          '<button type="button" id="f88AskClose" style="border:0;border-radius:999px;width:34px;height:34px;font-weight:800;background:#334155;color:#fff;">✕</button>' +
+        '</div>' +
+        '<div style="color:#94a3b8;font-size:12px;font-weight:700;">' + esc(wardLabel) + ' · <span id="f88AskCount"></span></div>' +
+        '<div style="display:flex;gap:6px;margin-top:6px;overflow-x:auto;padding-bottom:2px;">' +
+          '<button type="button" id="f88AskApBtn" style="white-space:nowrap;border:1px solid #334155;background:transparent;color:#e2e8f0;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;"></button>' +
+          '<button type="button" id="f88AskGpsBtn" style="white-space:nowrap;border:1px solid #334155;background:transparent;color:#e2e8f0;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;">📍 GPS ấp</button>' +
+          '<button type="button" id="f88AskAddBtn" style="white-space:nowrap;border:1px solid #334155;background:transparent;color:#e2e8f0;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;">➕ Thêm khách</button>' +
+          '<button type="button" id="f88AskRosterBtn" style="white-space:nowrap;border:1px solid #334155;background:transparent;color:#e2e8f0;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;"></button>' +
+        '</div>' +
+        '<input id="f88AskSearch" type="search" placeholder="Tìm tên, SĐT (không cần dấu)..." style="width:100%;margin-top:6px;box-sizing:border-box;border:1px solid #334155;background:#111827;color:#e5e7eb;border-radius:8px;padding:8px 10px;font-size:14px;" />' +
+        '<div id="f88AskChips" style="display:flex;gap:6px;margin-top:6px;overflow-x:auto;"></div>' +
+        '<div id="f88AskNote" style="color:#fbbf24;font-size:11.5px;font-weight:700;margin-top:4px;display:none;"></div>' +
+      '</div>' +
+      '<div id="f88AskStage" style="flex:1 1 auto;min-height:0;position:relative;"></div>' +
+      '<div style="flex:0 0 auto;color:#64748b;font-size:11px;text-align:center;padding-top:6px;">Vuốt trái / phải sang khách · chạm ảnh để đổi ⭐ 🧑 hay thêm ảnh</div>';
+
+    function currentItem() { return state.list[state.cursor] || null; }
+    function withPhotoCount(list) {
+      return list.filter(function (i) { return i.hasPhoto; }).length;
+    }
+    function hiddenMap() {
+      var map = {};
+      roster.hidden.forEach(function (entry) { map[entry.k] = 1; });
+      return map;
+    }
+    function poolRows() {
+      if (Array.isArray(opts.pool) && opts.pool.length) return opts.pool;
+      try {
+        if (window.appState && Array.isArray(window.appState.allData) && window.appState.allData.length) return window.appState.allData;
+        if (window.mapState && Array.isArray(window.mapState.allData) && window.mapState.allData.length) return window.mapState.allData;
+      } catch (e) {}
+      return rows;
+    }
+    function poolRowByKey(key) {
+      if (!poolIndex) {
+        poolIndex = {};
+        var pool = poolRows();
+        for (var i = 0; i < pool.length; i += 1) {
+          var row = pool[i];
+          if (!row) continue;
+          var rowKey = getKey(row, row.rowIndex);
+          if (!poolIndex[rowKey]) poolIndex[rowKey] = row;
+        }
+      }
+      return poolIndex[key] || null;
+    }
+    // Khách thêm tay (khác ấp hoặc danh sách offline) nhập vào cùng bảng của ấp này.
+    function mergeAdded(base) {
+      var present = {};
+      base.forEach(function (item) { present[item.key] = 1; });
+      roster.added.forEach(function (entry) {
+        if (present[entry.k]) return;
+        var source = poolRowByKey(entry.k);
+        if (!source) {
+          if (!addedRows[entry.k]) addedRows[entry.k] = rowFromIdentity(entry);
+          source = addedRows[entry.k];
+        }
+        var extra = boardItems([source])[0];
+        if (!extra) return;
+        extra.fromRoster = true;
+        base.push(extra);
+        present[entry.k] = 1;
+      });
+      return base;
+    }
+    function buildItems() {
+      return mergeAdded(boardItems(rows));
+    }
+    function unhiddenItems() {
+      var hidden = hiddenMap();
+      return items.filter(function (item) { return !hidden[item.key]; });
+    }
+    function visibleItems() {
+      var kw = foldNameText(state.keyword.trim());
+      return unhiddenItems().filter(function (item) {
+        if (kw && foldNameText(item.name + ' ' + item.phone).indexOf(kw) < 0) return false;
+        return askFilterHit(state.filter, item);
+      });
+    }
+    function resetList(keepAnchor) {
+      var anchor = keepAnchor ? (currentItem() || {}).customer : null;
+      state.list = visibleItems();
+      var idx = 0;
+      if (anchor) {
+        for (var i = 0; i < state.list.length; i += 1) {
+          if (state.list[i].customer === anchor) { idx = i; break; }
+        }
+      }
+      state.cursor = state.list.length ? Math.min(idx, state.list.length - 1) : 0;
+    }
+    function renderChips() {
+      var chips = overlay.querySelector('#f88AskChips');
+      if (!chips) return;
+      var pool = unhiddenItems();
+      chips.innerHTML = ASK_FILTERS.map(function (chip) {
+        var n = pool.filter(function (item) { return askFilterHit(chip.key, item); }).length;
+        var on = state.filter === chip.key;
+        return '<button type="button" data-ask-filter="' + chip.key + '" style="white-space:nowrap;border:1px solid ' + (on ? '#38bdf8' : '#334155') + ';background:' + (on ? '#0369a1' : 'transparent') + ';color:#e2e8f0;border-radius:999px;padding:5px 10px;font-size:12px;font-weight:700;">' + chip.label + ' ' + n + '</button>';
+      }).join('');
+    }
+    function note(message, tone) {
+      var box = overlay.querySelector('#f88AskNote');
+      if (!box) return;
+      box.textContent = message || '';
+      box.style.display = message ? 'block' : 'none';
+      box.style.color = tone === 'bad' ? '#fca5a5' : '#fbbf24';
+    }
+    function renderHead() {
+      var count = overlay.querySelector('#f88AskCount');
+      if (count) {
+        count.textContent = state.list.length + ' khách · ' + withPhotoCount(state.list) + ' có ảnh' +
+          (state.mode === 'swipe' && state.list.length ? ' · ' + (state.cursor + 1) + '/' + state.list.length : '');
+      }
+      var viewBtn = overlay.querySelector('#f88AskView');
+      if (viewBtn) viewBtn.textContent = state.mode === 'swipe' ? '☰ Danh sách' : '👆 Từng khách';
+      var apBtn = overlay.querySelector('#f88AskApBtn');
+      if (apBtn) apBtn.textContent = apRecord ? '🧾 Hồ sơ ấp' : '🧾 Chưa có hồ sơ ấp';
+      var gpsBtn = overlay.querySelector('#f88AskGpsBtn');
+      if (gpsBtn) {
+        var hasGps = !!(apRecord && coordText(apRecord.gps));
+        gpsBtn.textContent = hasGps ? '📍 GPS ấp ✓' : '📍 Cập nhật GPS ấp';
+        gpsBtn.style.borderColor = hasGps ? '#166534' : '#7c2d12';
+      }
+      var rosterBtn = overlay.querySelector('#f88AskRosterBtn');
+      if (rosterBtn) {
+        var tags = [];
+        if (roster.added.length) tags.push('+' + roster.added.length);
+        if (roster.hidden.length) tags.push('−' + roster.hidden.length);
+        rosterBtn.textContent = '📋 Ấp trên máy' + (tags.length ? ' ' + tags.join(' ') : '');
+        rosterBtn.style.borderColor = tags.length ? '#38bdf8' : '#334155';
+      }
+    }
+    function swipeCardHtml(item) {
+      var face = item.hasPhoto
+        ? '<img id="f88AskPhoto" src="' + item.photo + '" alt="' + esc(item.name) + '" style="max-width:100%;max-height:44vh;object-fit:contain;border-radius:14px;background:#1e293b;border:2px solid ' + (item.isAvatarPicked ? '#fbbf24' : '#334155') + ';" />'
+        : '<div style="width:154px;height:154px;border-radius:14px;background:#111827;border:1px dashed #475569;color:#64748b;display:flex;align-items:center;justify-content:center;font-size:46px;font-weight:800;">?</div>';
+      return '<div style="position:absolute;left:2px;top:40%;width:44px;height:62px;border:0;border-radius:12px;background:#1e293b;color:#e2e8f0;font-size:26px;font-weight:800;" id="f88AskPrev">‹</div>' +
+        '<div style="position:absolute;right:2px;top:40%;width:44px;height:62px;border:0;border-radius:12px;background:#1e293b;color:#e2e8f0;font-size:26px;font-weight:800;" id="f88AskNext">›</div>' +
+        '<div style="width:100%;max-width:520px;margin:0 auto;text-align:center;padding:0 50px;box-sizing:border-box;">' +
+          '<div id="f88AskName" style="color:#f8fafc;font-size:19px;font-weight:800;line-height:1.2;">' + esc(item.name) + '</div>' +
+          '<div style="color:#94a3b8;font-size:12.5px;font-weight:700;margin-top:3px;">' + item.status.icon + ' ' + esc(item.status.label) + (item.phone ? ' · ' + esc(item.phone) : '') + (item.photoCount ? ' · ' + item.photoCount + '📷' : '') + '</div>' +
+          '<div style="margin-top:8px;">' + face + '</div>' +
+          (item.hasPhoto ? '' : '<div style="color:#fca5a5;font-size:12px;margin-top:6px;">Chưa có ảnh – mở album để thêm</div>') +
+          '<div style="margin-top:12px;display:flex;justify-content:center;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" id="f88AskRel" style="border:1px solid ' + (item.relative ? '#a855f7' : '#334155') + ';background:' + (item.relative ? '#4c1d95' : 'transparent') + ';color:#f5f3ff;border-radius:999px;padding:10px 16px;font-size:14px;font-weight:800;">🧑 Người thân' + (item.relativeCount ? ' ' + item.relativeCount : '') + '</button>' +
+            '<button type="button" id="f88AskHide" style="border:1px solid #334155;background:transparent;color:#cbd5e1;border-radius:999px;padding:10px 12px;font-size:13px;font-weight:800;">' + (item.fromRoster ? '➖ Bỏ khỏi bảng' : '➖ Ẩn khách này') + '</button>' +
+          '</div>' +
+        '</div>';
+    }
+    function gridCardHtml(item, at) {
+      var face = item.hasPhoto
+        ? '<img src="' + item.photo + '" alt="' + esc(item.name) + '" loading="lazy" style="width:100%;height:112px;object-fit:cover;border-radius:8px;background:#1e293b;" />'
+        : '<div style="width:100%;height:112px;border-radius:8px;background:#1e293b;color:#64748b;display:flex;align-items:center;justify-content:center;font-size:26px;font-weight:800;">?</div>';
+      var badges = (item.relative ? '<span style="color:#d8b4fe;">🧑</span> ' : '') + '<span>' + item.status.icon + '</span>' + (item.hasPhoto ? '' : ' <span style="color:#fca5a5;">chưa ảnh</span>') + (item.fromRoster ? ' <span style="color:#7dd3fc;">➕</span>' : '');
+      return '<div data-ask-at="' + at + '" style="background:#111827;border:1px solid ' + (item.status.found ? '#1f2f45' : '#7c2d12') + ';border-radius:10px;padding:6px;cursor:pointer;">' +
+          '<div style="color:#f8fafc;font-size:12.5px;font-weight:800;line-height:1.25;min-height:32px;overflow:hidden;">' + esc(item.name) + '</div>' +
+          face +
+          '<div style="font-size:11px;margin-top:4px;display:flex;justify-content:space-between;align-items:center;gap:4px;color:#94a3b8;">' +
+            '<span>' + badges + '</span>' +
+            '<span style="display:flex;align-items:center;gap:4px;"><span style="color:#475569;">' + (item.photoCount || 0) + '📷</span>' +
+              '<button type="button" id="f88AskGridHide_' + at + '" style="border:1px solid #334155;background:transparent;color:#cbd5e1;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:800;">➖</button>' +
+            '</span>' +
+          '</div>' +
+        '</div>';
+    }
+    function renderStage() {
+      var stage = overlay.querySelector('#f88AskStage');
+      if (!stage) return;
+      if (!state.list.length) {
+        stage.style.cssText = 'flex:1 1 auto;min-height:0;display:flex;align-items:center;justify-content:center;';
+        stage.innerHTML = '<div style="color:#94a3b8;font-size:13px;text-align:center;">Không có khách nào trong bộ lọc này.</div>';
+        return;
+      }
+      if (state.mode === 'grid') {
+        stage.style.cssText = 'flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:8px;align-content:start;margin-top:8px;';
+        stage.innerHTML = state.list.map(function (item) { return gridCardHtml(item, items.indexOf(item)); }).join('');
+        return;
+      }
+      stage.style.cssText = 'flex:1 1 auto;min-height:0;position:relative;overflow:hidden;display:flex;align-items:center;justify-content:center;touch-action:pan-y;';
+      stage.innerHTML = swipeCardHtml(currentItem());
+    }
+    function renderAll(keepAnchor) {
+      resetList(keepAnchor);
+      if (state.first) {
+        state.first = false;
+        if (anchorCustomer) {
+          for (var i = 0; i < state.list.length; i += 1) {
+            if (state.list[i].customer === anchorCustomer) { state.cursor = i; break; }
+          }
+        }
+      }
+      renderHead();
+      renderChips();
+      renderStage();
+    }
+    function step(delta) {
+      if (state.mode !== 'swipe' || state.list.length < 2) return;
+      state.cursor = (state.cursor + delta + state.list.length) % state.list.length;
+      renderHead();
+      renderStage();
+    }
+    function guardSwipe() {
+      state.swipeGuard = Date.now();
+    }
+    function swipeBlocked() {
+      return Date.now() - state.swipeGuard < 400;
+    }
+    function rebuild() {
+      items = buildItems();
+      renderAll(true);
+    }
+    function refreshRoster(message, tone) {
+      persistRoster();
+      rebuild();
+      if (message) note(message, tone);
+    }
+    function persistRoster() {
+      if (!writeRoster(period, wardKey, roster)) note('Máy không lưu được danh sách ấp (bộ nhớ đầy).', 'bad');
+    }
+    function hideItem(item) {
+      if (!item) return;
+      if (item.fromRoster) {
+        roster.added = roster.added.filter(function (entry) { return entry.k !== item.key; });
+        refreshRoster('Đã bỏ ' + item.name + ' khỏi danh sách ấp.', 'ok');
+        return;
+      }
+      if (!roster.hidden.some(function (entry) { return entry.k === item.key; })) {
+        roster.hidden.push({ k: item.key, n: item.name });
+      }
+      refreshRoster('Đã ẩn ' + item.name + ' · bấm 📋 Ấp trên máy để hiện lại.', 'ok');
+    }
+    function addCustomer(row) {
+      var entry = identityOf(row);
+      if (!roster.added.some(function (item) { return item.k === entry.k; })) roster.added.push(entry);
+      refreshRoster('Đã thêm ' + entry.n + ' vào bảng ấp này (chỉ máy này).', 'ok');
+    }
+    function unhideByIndex(at) {
+      var removed = roster.hidden.splice(at, 1)[0];
+      if (removed) refreshRoster('Đã hiện lại ' + removed.n + '.', 'ok');
+    }
+    function unhideAllHidden() {
+      var n = roster.hidden.length;
+      roster.hidden = [];
+      refreshRoster(n ? 'Đã hiện lại ' + n + ' khách đã ẩn.' : '', 'ok');
+    }
+    function removeAddedByIndex(at) {
+      var removed = roster.added.splice(at, 1)[0];
+      if (removed) refreshRoster('Đã bỏ ' + removed.n + ' khỏi bảng.', 'ok');
+    }
+    function apInfoRecord() {
+      return apRecord || {
+        ap: ward.ap || wardLabel,
+        xaphuong: ward.commune || '',
+        tabName: '',
+        rowIndex: 0,
+        gps: '',
+        ten_cu: '',
+        dac_diem: '',
+        can_bo: '',
+        ghi_chu: ''
+      };
+    }
+    function onGpsSaved(value) {
+      apRecord = apRecord || apInfoRecord();
+      apRecord.gps = value;
+      renderHead();
+      openApInfoPanel(apInfoRecord(), { onGpsSaved: onGpsSaved });
+    }
+    // Ô tìm khách trong kỳ để thêm vào bảng ấp (không ghi sang sheet).
+    function openAddPanel() {
+      var panel = openPanelShell('f88AskAdd', '➕ Thêm khách vào bảng ấp',
+        '<input id="f88AskAddSearch" type="search" placeholder="Gõ tên hoặc SĐT (không cần dấu)..." style="width:100%;box-sizing:border-box;background:#111827;color:#e5e7eb;border:1px solid #334155;border-radius:10px;padding:10px;font-size:15px;" />' +
+        '<div id="f88AskAddNote" style="color:#94a3b8;font-size:12px;margin-top:6px;"></div>' +
+        '<div id="f88AskAddList" style="margin-top:8px;"></div>');
+      var search = panel.querySelector('#f88AskAddSearch');
+      var listBox = panel.querySelector('#f88AskAddList');
+      var noteBox = panel.querySelector('#f88AskAddNote');
+      var hits = [];
+      function draw() {
+        var kw = foldNameText(String((search && search.value) || '').trim());
+        var hidden = hiddenMap();
+        var present = {};
+        items.forEach(function (item) { present[item.key] = 1; });
+        var found = [];
+        var pool = poolRows();
+        for (var i = 0; i < pool.length && found.length < 60; i += 1) {
+          var row = pool[i];
+          if (!row) continue;
+          var key = getKey(row, row.rowIndex);
+          if (present[key] || hidden[key]) continue;
+          if (String(field(row, ['Trang_thai_hd']) || '').trim() === 'Đã tất toán') continue;
+          var name = String(field(row, ['Ten_khach_hang']) || 'Khách hàng');
+          var phone = String(field(row, ['sdt', 'SDT', 'So_dien_thoai']) || '');
+          if (kw.length >= 2 && foldNameText(name + ' ' + phone).indexOf(kw) < 0) continue;
+          found.push(row);
+        }
+        hits = found;
+        if (noteBox) {
+          noteBox.textContent = kw.length < 2
+            ? 'Gõ tên hoặc SĐT để tìm trong kỳ ' + period + ' · khách được thêm chỉ hiện trên máy này.'
+            : hits.length + ' khách khớp chưa có trong bảng ấp.';
+        }
+        if (listBox) {
+          listBox.innerHTML = hits.length ? hits.map(function (row, at) {
+            var w = window.F88Priority && window.F88Priority.wardOf ? window.F88Priority.wardOf(row) : { fullLabel: '' };
+            var name = String(field(row, ['Ten_khach_hang']) || 'Khách hàng');
+            var phone = String(field(row, ['sdt', 'SDT', 'So_dien_thoai']) || '');
+            return '<button type="button" id="f88AskAddPick_' + at + '" style="width:100%;text-align:left;border:1px solid #334155;background:#111827;color:#e2e8f0;border-radius:10px;padding:9px 10px;margin-bottom:6px;font-size:13.5px;font-weight:700;">' +
+              esc(name) + '<span style="color:#94a3b8;font-weight:600;"> · ' + esc(w.fullLabel || 'chưa rõ ấp') + (phone ? ' · ' + esc(phone) : '') + ' ➕</span></button>';
+          }).join('') : '<div style="color:#64748b;font-size:13px;">Không tìm thấy khách khớp trong kỳ này.</div>';
+        }
+      }
+      if (search) search.addEventListener('input', draw);
+      panel.addEventListener('click', function (event) {
+        var target = event.target;
+        if (!target || !target.id) return;
+        var picked = /^f88AskAddPick_(\d+)$/.exec(target.id);
+        if (!picked) return;
+        var row = hits[Number(picked[1])];
+        if (!row) return;
+        addCustomer(row);
+        draw();
+      });
+      draw();
+      return true;
+    }
+    function openRosterPanel() {
+      var panel = openPanelShell('f88AskRoster', '📋 Danh sách ấp trên máy', '<div id="f88AskRosterBody"></div>');
+      var box = panel.querySelector('#f88AskRosterBody');
+      var btnStyle = 'border:1px solid #334155;background:#1e293b;color:#e2e8f0;border-radius:8px;padding:5px 9px;font-size:12px;font-weight:800;';
+      function draw() {
+        if (!box) return;
+        var addedHtml = roster.added.length
+          ? roster.added.map(function (entry, at) {
+              return '<div style="display:flex;align-items:center;gap:8px;color:#e2e8f0;font-size:13px;border-bottom:1px solid #1e293b;padding:6px 0;">' +
+                '<span style="flex:1;min-width:0;">➕ ' + esc(entry.n) + '</span>' +
+                '<button type="button" id="f88AskRosterDel_' + at + '" style="' + btnStyle + '">Bỏ</button></div>';
+            }).join('')
+          : '<div style="color:#64748b;font-size:12.5px;">Chưa thêm khách nào từ ấp khác.</div>';
+        var hiddenHtml = roster.hidden.length
+          ? roster.hidden.map(function (entry, at) {
+              return '<div style="display:flex;align-items:center;gap:8px;color:#e2e8f0;font-size:13px;border-bottom:1px solid #1e293b;padding:6px 0;">' +
+                '<span style="flex:1;min-width:0;">🙈 ' + esc(entry.n) + '</span>' +
+                '<button type="button" id="f88AskRosterShow_' + at + '" style="' + btnStyle + '">↩️ Hiện</button></div>';
+            }).join('') +
+            '<div style="margin-top:8px;"><button type="button" id="f88AskRosterShowAll" style="' + btnStyle + '">↩️ Hiện tất cả · ' + roster.hidden.length + '</button></div>'
+          : '<div style="color:#64748b;font-size:12.5px;">Chưa ẩn khách nào.</div>';
+        box.innerHTML =
+          '<div style="color:#94a3b8;font-size:12px;">Kỳ ' + esc(period) + ' · chỉ máy này, không ghi sang sheet.</div>' +
+          '<div style="margin-top:10px;color:#94a3b8;font-size:11.5px;font-weight:800;">KHÁCH THÊM VÀO ẤP · ' + roster.added.length + '</div>' +
+          addedHtml +
+          '<div style="margin-top:14px;color:#94a3b8;font-size:11.5px;font-weight:800;">KHÁCH ĐANG ẨN · ' + roster.hidden.length + '</div>' +
+          hiddenHtml;
+      }
+      panel.addEventListener('click', function (event) {
+        var target = event.target;
+        if (!target || !target.id) return;
+        var del = /^f88AskRosterDel_(\d+)$/.exec(target.id);
+        if (del) { removeAddedByIndex(Number(del[1])); draw(); return; }
+        var show = /^f88AskRosterShow_(\d+)$/.exec(target.id);
+        if (show) { unhideByIndex(Number(show[1])); draw(); return; }
+        if (target.id === 'f88AskRosterShowAll') { unhideAllHidden(); draw(); }
+      });
+      draw();
+      return true;
+    }
+    function closeBoard() {
+      document.removeEventListener('keydown', onBoardKey);
+      document.removeEventListener('f88:photos', rebuild);
+      if (closeActiveAskBoard === closeBoard) closeActiveAskBoard = null;
+      overlay.remove();
+      closeSubPanels();
+    }
+    function onBoardKey(ev) {
+      if (ev.key === 'Escape') {
+        for (var i = subPanelOrder.length - 1; i >= 0; i -= 1) {
+          var open = document.getElementById(subPanelOrder[i]);
+          if (!open) { subPanelOrder.splice(i, 1); continue; }
+          open.remove();
+          subPanelOrder.splice(i, 1);
+          return;
+        }
+        closeBoard();
+        return;
+      }
+      if (ev.key === 'ArrowLeft') step(-1);
+      if (ev.key === 'ArrowRight') step(1);
+    }
+
+    overlay.addEventListener('click', function (event) {
+      var target = event.target;
+      if (!target) return;
+      if (target.id === 'f88AskClose') { closeBoard(); return; }
+      if (target.id === 'f88AskView') {
+        state.mode = state.mode === 'swipe' ? 'grid' : 'swipe';
+        try { localStorage.setItem(ASK_VIEW_KEY, state.mode); } catch (e) {}
+        renderAll(true);
+        return;
+      }
+      if (target.id === 'f88AskPrev') { step(-1); return; }
+      if (target.id === 'f88AskNext') { step(1); return; }
+      if (target.id === 'f88AskRel') {
+        var shown = currentItem();
+        if (shown) openRelativePanel(shown);
+        return;
+      }
+      if (target.id === 'f88AskHide') { hideItem(currentItem()); return; }
+      if (target.id === 'f88AskApBtn') { openApInfoPanel(apInfoRecord(), { onGpsSaved: onGpsSaved }); return; }
+      if (target.id === 'f88AskGpsBtn') { openApGpsPanel(apInfoRecord(), { onGpsSaved: onGpsSaved }); return; }
+      if (target.id === 'f88AskAddBtn') { openAddPanel(); return; }
+      if (target.id === 'f88AskRosterBtn') { openRosterPanel(); return; }
+      var gridHide = /^f88AskGridHide_(\d+)$/.exec(target.id || '');
+      if (gridHide) { hideItem(items[Number(gridHide[1])]); return; }
+      var chip = target.closest ? target.closest('[data-ask-filter]') : null;
+      if (chip) {
+        state.filter = chip.getAttribute('data-ask-filter') || 'all';
+        renderAll(false);
+        return;
+      }
+      if (target.id === 'f88AskPhoto') {
+        if (swipeBlocked()) return;
+        var swipeItem = currentItem();
+        if (swipeItem) openModal(swipeItem.customer, swipeItem.rowIndex, 0);
+        return;
+      }
+      var card = target.closest ? target.closest('[data-ask-at]') : null;
+      if (card) {
+        var picked = items[Math.floor(Number(card.getAttribute('data-ask-at')))];
+        if (picked) openModal(picked.customer, picked.rowIndex, 0);
+      }
+    });
+
+    var search = overlay.querySelector('#f88AskSearch');
+    if (search) {
+      search.addEventListener('input', function (event) {
+        state.keyword = String((event.target && event.target.value) || '');
+        renderAll(true);
+      });
+    }
+
+    // Vuốt trên điện thoại / kéo chuột trên máy tính để sang khách kế tiếp.
+    var stage = overlay.querySelector('#f88AskStage');
+    var drag = { x: 0, y: 0, active: false };
+    if (stage) {
+      stage.addEventListener('touchstart', function (event) {
+        var touch = (event.touches || [])[0];
+        if (!touch) return;
+        drag.x = touch.clientX; drag.y = touch.clientY; drag.active = true;
+      });
+      stage.addEventListener('touchend', function (event) {
+        if (!drag.active) return;
+        drag.active = false;
+        var touch = (event.changedTouches || [])[0];
+        if (!touch) return;
+        var dx = touch.clientX - drag.x;
+        var dy = touch.clientY - drag.y;
+        if (Math.abs(dx) > 44 && Math.abs(dx) > Math.abs(dy) * 1.4) { guardSwipe(); step(dx < 0 ? 1 : -1); }
+      });
+      stage.addEventListener('mousedown', function (event) { drag.x = event.clientX; drag.y = event.clientY; drag.active = true; });
+      stage.addEventListener('mouseup', function (event) {
+        if (!drag.active) return;
+        drag.active = false;
+        var dx = event.clientX - drag.x;
+        var dy = event.clientY - drag.y;
+        if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) { guardSwipe(); step(dx < 0 ? 1 : -1); }
+      });
+    }
+
+    try { document.addEventListener('f88:photos', rebuild); } catch (e) {}
+    document.addEventListener('keydown', onBoardKey);
+    closeActiveAskBoard = closeBoard;
+    document.body.appendChild(overlay);
+    renderAll(false);
     return true;
   }
 
@@ -1156,12 +2470,28 @@
     getKey: getKey,
     get: get,
     getAll: getAll,
+    getAllDetailed: getAllDetailed,
+    photoRoles: photoRoles,
+    setRole: setRole,
     save: save,
     addMany: addMany,
     removeAt: removeAt,
     remove: remove,
     compressFile: compressFile,
     compressFiles: compressFiles,
-    openModal: openModal
+    openModal: openModal,
+    relativesOf: relativesOf,
+    relativeInfo: relativeInfo,
+    getRelativeNote: getRelativeNote,
+    setRelativeNote: setRelativeNote,
+    openRelativePanel: openRelativePanel,
+    openApInfoPanel: openApInfoPanel,
+    openApGpsPanel: openApGpsPanel,
+    readRoster: readRoster,
+    writeRoster: writeRoster,
+    rosterSlot: rosterSlot,
+    coordText: coordText,
+    boardItems: boardItems,
+    openAskBoard: openAskBoard
   };
 })();
